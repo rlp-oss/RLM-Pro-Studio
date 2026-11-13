@@ -35,11 +35,22 @@ import {
 import { db, checkIsQuotaExceeded, markQuotaExceeded } from '../services/firebaseService';
 import { collection, getDocs, addDoc, updateDoc, deleteDoc, doc, onSnapshot, disableNetwork } from 'firebase/firestore';
 import { SUBSCRIPTION_TIERS, SubscriptionTierId, CREDIT_PACKS } from '../config/subscriptionTiers';
+import type { ContributorRole } from '../lib/humanSdk';
+import {
+  registerOmegaContributor,
+  resetOmegaContributorSession,
+  DEFAULT_COVENANT_CORRIDOR,
+  DEFAULT_OMEGA_HUB_URL,
+  HUMAN_SDK_VERSION,
+  RLM_FLEET_META
+} from '../lib/humanSdk';
 
 export interface Tester {
   id: string;
   name: string;
   email: string;
+  role?: ContributorRole;
+  corridor?: string;
   app_access_list: string[]; // e.g. ['ShareShop Pro', 'RLM Pro Studio']
   current_subscription_status: 'active' | 'past_due' | 'trialing' | 'canceled';
   subscription_tier: SubscriptionTierId;
@@ -146,6 +157,7 @@ export const TesterConsole: React.FC<{ onClose: () => void }> = ({ onClose }) =>
   // Onboarding Form States
   const [newTesterName, setNewTesterName] = useState('');
   const [newTesterEmail, setNewTesterEmail] = useState('');
+  const [newContributorRole, setNewContributorRole] = useState<ContributorRole>('Developer');
   const [newTesterApps, setNewTesterApps] = useState<string[]>(['RLM Pro Studio']);
   const [newTesterStatus, setNewTesterStatus] = useState<'active' | 'past_due' | 'trialing' | 'canceled'>('active');
   const [newTesterTier, setNewTesterTier] = useState<SubscriptionTierId>('creator');
@@ -222,71 +234,68 @@ export const TesterConsole: React.FC<{ onClose: () => void }> = ({ onClose }) =>
     setActionLogs(prev => [`[${timestamp}] ${message}`, ...prev].slice(0, 30));
   };
 
-  // Onboard Beta Tester Action
+  // Onboard Contributor / Tester via Omega Hub (/api/v1/register-contributor -> contributors collection)
   const handleOnboardTester = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newTesterName.trim() || !newTesterEmail.trim()) {
-      alert('Please fill out all required fields.');
+      addLog('⚠️ Onboarding validation notice: Display name and email are required.');
       return;
     }
 
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
     if (!emailRegex.test(newTesterEmail)) {
-      alert('Please enter a valid email address.');
+      addLog('⚠️ Onboarding validation notice: Please enter a valid email address.');
       return;
     }
 
     const duplicate = testers.find(t => t.email.toLowerCase() === newTesterEmail.toLowerCase());
     if (duplicate) {
-      alert(`A tester with the email "${newTesterEmail}" is already registered!`);
+      addLog(`⚠️ Contributor "${newTesterEmail}" is already registered in the directory.`);
       return;
     }
 
     setIsSimulating('onboard');
-    addLog(`Onboarding pipeline initialized for "${newTesterName}"...`);
+    addLog(`Onboarding contributor "${newTesterName}" (${newContributorRole}) to Omega Hub...`);
 
-    // Simulate standard axios network request
     try {
-      addLog(`POST -> /api/testers/onboard { name: "${newTesterName}", email: "${newTesterEmail}" }`);
-      
-      // Comments illustrating real endpoint integration:
-      /*
-      const response = await axios.post('/api/testers/onboard', {
-        name: newTesterName,
-        email: newTesterEmail,
-        app_access_list: newTesterApps,
-        current_subscription_status: newTesterStatus
-      }, {
-        headers: { Authorization: `Bearer ${process.env.ADMIN_JWT_SECRET}` }
+      const omegaBase = (import.meta.env.VITE_OMEGA_APP_URL || DEFAULT_OMEGA_HUB_URL).replace(/\/+$/, '');
+      addLog(`POST -> ${omegaBase}/api/v1/register-contributor { collection: "contributors", role: "${newContributorRole}", corridor: "${DEFAULT_COVENANT_CORRIDOR}" }`);
+
+      const regResult = await registerOmegaContributor({
+        displayName: newTesterName.trim(),
+        email: newTesterEmail.trim(),
+        role: newContributorRole,
+        corridor: DEFAULT_COVENANT_CORRIDOR,
+        sovereignRail: 'ISO 20022 Direct-Rail (canada-rtr)'
       });
-      */
 
-      await new Promise(resolve => setTimeout(resolve, 1000));
-
-      const newId = 't-' + Math.random().toString(36).substring(7);
+      const newId = regResult.contributorId || ('contrib-' + Math.random().toString(36).substring(7));
       const newTester: Tester = {
         id: newId,
-        name: newTesterName,
-        email: newTesterEmail,
+        name: newTesterName.trim(),
+        email: newTesterEmail.trim(),
+        role: newContributorRole,
+        corridor: DEFAULT_COVENANT_CORRIDOR,
         app_access_list: newTesterApps,
         current_subscription_status: newTesterStatus,
         subscription_tier: newTesterTier,
         createdAt: new Date().toISOString()
       };
 
-      // Try writing to Firestore if active
       if (usingFirestore && !checkIsQuotaExceeded()) {
         try {
           await addDoc(collection(db, 'testers'), {
             name: newTester.name,
             email: newTester.email,
+            role: newTester.role,
+            corridor: newTester.corridor,
             app_access_list: newTester.app_access_list,
             current_subscription_status: newTester.current_subscription_status,
             subscription_tier: newTester.subscription_tier,
             createdAt: newTester.createdAt
           });
-          addLog(`✓ Successfully pushed tester schema to Google Firestore collection ('testers').`);
-        } catch (fErr) {
+          addLog(`✓ Synced contributor record to Firestore ('testers') & Omega 'contributors' collection (${newId}).`);
+        } catch {
           markQuotaExceeded();
           setUsingFirestore(false);
           setTesters(prev => [newTester, ...prev]);
@@ -295,37 +304,31 @@ export const TesterConsole: React.FC<{ onClose: () => void }> = ({ onClose }) =>
         setTesters(prev => [newTester, ...prev]);
       }
 
-      addLog(`✓ Server allocated unique customer sandbox token.`);
-      addLog(`✓ Triggering Automated welcome email template: "rlm_pro_studio_welcome_v1"`);
-      
-      // Draft simulated welcome email
+      addLog(`✓ Registered contributor ${newId} [role: ${newContributorRole}, collection: "${regResult.collection}"].`);
+
       const tierConfig = SUBSCRIPTION_TIERS[newTesterTier] || SUBSCRIPTION_TIERS['creator'];
       const emailBody = `
-Subject: Welcome to the RLM Pro Studio Private Beta! 🎤
+Subject: Welcome to RLM Pro Studio (${RLM_FLEET_META.code}) — H.U.M.A.N. Fleet Contributor!
 
 Hello ${newTesterName},
 
-Welcome aboard! You have been granted administrative Beta Access to:
-${newTesterApps.map(app => `• ${app}`).join('\n')}
+Your contributor profile has been registered in the Omega Hub 'contributors' collection:
+• Contributor ID: ${newId}
+• Humanitarian / Fleet Role: ${newContributorRole}
+• Aid Corridor: ${DEFAULT_COVENANT_CORRIDOR}
+• Fleet Entitlements: ${newTesterApps.join(', ')}
+• Plan: ${tierConfig.name.toUpperCase()} ($${tierConfig.priceMonthly.toFixed(2)}/mo) · Status: ${newTesterStatus.toUpperCase()}
 
-Your Omega App Gateway subscription has been provisioned.
-Subscription Plan: ${tierConfig.name.toUpperCase()} ($${tierConfig.priceMonthly.toFixed(2)}/mo)
-Subscription Status: ${newTesterStatus.toUpperCase()}
-
-You can log in now using your credentials at:
-https://rlm-pro-studio.build/login
-
-Happy testing!
-- The RLM Pro Studio Engineering Team
+Omega Hub: ${omegaBase}
+Cleanroom SDK: ${HUMAN_SDK_VERSION}
       `;
       setEmailPreview(emailBody);
 
-      // Reset form fields
       setNewTesterName('');
       setNewTesterEmail('');
-      addLog(`🎉 Onboarding complete! Welcome email dispatched to ${newTesterEmail}.`);
+      addLog(`🎉 Contributor onboarding complete for ${newTester.email}.`);
     } catch (err: any) {
-      addLog(`❌ Error onboarding tester: ${err.message || 'Server timeout'}`);
+      addLog(`❌ Error onboarding contributor: ${err.message || 'Server timeout'}`);
     } finally {
       setIsSimulating(null);
     }
@@ -402,21 +405,18 @@ Happy testing!
     }
   };
 
-  // Reset Omega Gateway Subscription State
+  // Reset Omega Contributor Session State (POST ${OMEGA_APP_URL}/api/omega/contributors/:id/reset)
   const handleResetOmegaGateway = async (testerId: string) => {
     const tester = testers.find(t => t.id === testerId);
     if (!tester) return;
 
     setIsSimulating(`omega-${testerId}`);
-    addLog(`Contacting Omega App Payment Gateway for account: ${tester.email}...`);
+    const omegaBase = (import.meta.env.VITE_OMEGA_APP_URL || DEFAULT_OMEGA_HUB_URL).replace(/\/+$/, '');
+    addLog(`POST -> ${omegaBase}/api/omega/contributors/${encodeURIComponent(testerId)}/reset { email: "${tester.email}" }`);
 
     try {
-      addLog(`POST -> /api/omega/gateway-reset { email: "${tester.email}" }`);
-
-      await new Promise(resolve => setTimeout(resolve, 600));
-      addLog(`Omega Gateway Event: omega.subscription.reset [entitlement_${Math.random().toString(36).substring(5)}]`);
-      await new Promise(resolve => setTimeout(resolve, 500));
-      addLog(`Omega Gateway Event: omega.subscription.updated [status: "trialing"]`);
+      const resetRes = await resetOmegaContributorSession(testerId, tester.email);
+      addLog(`Omega Contributor Session Reset: status="${resetRes.status}" [contributorId: ${resetRes.contributorId}]`);
 
       const updatedStatus = 'trialing';
       if (usingFirestore && !checkIsQuotaExceeded()) {
@@ -428,16 +428,16 @@ Happy testing!
               current_subscription_status: updatedStatus
             });
           }
-        } catch (fErr) {
+        } catch {
           markQuotaExceeded();
           setUsingFirestore(false);
         }
       }
 
       setTesters(prev => prev.map(t => t.id === testerId ? { ...t, current_subscription_status: updatedStatus } : t));
-      addLog(`✓ Omega Gateway state reset. Subscription status: TRIALING.`);
+      addLog(`✓ Omega contributor session reset completed. Subscription status: TRIALING.`);
     } catch (err: any) {
-      addLog(`❌ Omega Gateway sync error: ${err.message || 'Connection refused'}`);
+      addLog(`❌ Omega contributor reset error: ${err.message || 'Connection refused'}`);
     } finally {
       setIsSimulating(null);
     }
@@ -816,6 +816,20 @@ Happy testing!
                   </div>
 
                   <div className="space-y-2">
+                    <label className="text-[10px] font-bold uppercase tracking-widest text-slate-400">Contributor Role (Omega Hub)</label>
+                    <select
+                      value={newContributorRole}
+                      onChange={(e) => setNewContributorRole(e.target.value as ContributorRole)}
+                      className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-3 text-xs text-emerald-300 font-mono focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
+                    >
+                      <option value="Developer">Developer — Fleet Builder &amp; Producer</option>
+                      <option value="$CREW">$CREW — Studio Steward &amp; Broadcast Ops</option>
+                      <option value="$FOOD">$FOOD — Humanitarian Food Aid Corridor</option>
+                      <option value="$MED">$MED — Humanitarian Medical Aid Corridor</option>
+                    </select>
+                  </div>
+
+                  <div className="space-y-2">
                     <label className="text-[10px] font-bold uppercase tracking-widest text-slate-400">Initial Omega Gateway Status</label>
                     <select
                       value={newTesterStatus}
@@ -824,12 +838,12 @@ Happy testing!
                     >
                       <option value="active">Active Omega Gateway Subscription</option>
                       <option value="trialing">Trialing Mode</option>
-                      <option value="past_due">Past Due (Simulate Billing Failure)</option>
+                      <option value="past_due">Past Due (Billing Retry)</option>
                       <option value="canceled">Canceled / Inactive</option>
                     </select>
                   </div>
 
-                  <div className="space-y-2">
+                  <div className="space-y-2 md:col-span-2">
                     <label className="text-[10px] font-bold uppercase tracking-widest text-slate-400">Initial Pricing Tier</label>
                     <select
                       value={newTesterTier}
@@ -957,8 +971,8 @@ Happy testing!
                             >
                               <option value="free" className="text-emerald-400">Free ($0)</option>
                               <option value="creator" className="text-amber-400">Creator ($25)</option>
-                              <option value="pro" className="text-blue-400">Pro Studio ($49)</option>
-                              <option value="producer" className="text-purple-400">Producer ($99)</option>
+                              <option value="pro" className="text-blue-400">Pro Studio ($50)</option>
+                              <option value="producer" className="text-purple-400">Producer ($100)</option>
                             </select>
                           </td>
                           <td className="py-4 px-6">
@@ -982,7 +996,7 @@ Happy testing!
                                 <X className="w-3 h-3" /> CANCELED
                               </span>
                             )}
-                            <div className="text-[9px] text-slate-500 font-mono mt-1">sandbox_key_active</div>
+                            <div className="text-[9px] text-emerald-400/80 font-mono mt-1">{tester.role || 'Developer'} · {RLM_FLEET_META.code}</div>
                           </td>
                           <td className="py-4 px-6 text-right space-y-1.5">
                             <div className="flex justify-end gap-2">
@@ -1330,20 +1344,21 @@ import crypto from 'crypto';
 const app = express();
 
 app.post('/api/omega/webhook', express.raw({ type: 'application/json' }), async (req, res) => {
-  const sig = req.headers['x-omega-signature'] as string;
+  const sigHeader = (req.headers['x-omega-signature'] as string) || '';
+  const receivedHex = sigHeader.startsWith('sha256=') ? sigHeader.slice(7) : sigHeader;
   const secret = process.env.OMEGA_GATEWAY_SECRET!;
   const bodyStr = req.body.toString('utf8');
 
-  const expected = crypto.createHmac('sha256', secret).update(bodyStr).digest('hex');
-  if (sig !== expected) {
-    return res.status(400).send('Invalid Omega Gateway signature');
+  const expectedHex = crypto.createHmac('sha256', secret).update(bodyStr).digest('hex');
+  if (!crypto.timingSafeEqual(Buffer.from(receivedHex, 'hex'), Buffer.from(expectedHex, 'hex'))) {
+    return res.status(400).json({ error: 'Invalid X-Omega-Signature' });
   }
 
   const event = JSON.parse(bodyStr);
   if (event.type === 'omega.payment.completed') {
-    console.log(\`[Omega Gateway] Verified checkout for \${event.data.userEmail}\`);
+    console.log(\`[Omega Direct-Rail] Settled session \${event.data.sessionId} for \${event.data.userEmail}\`);
   }
-  res.json({ received: true, gateway: 'omega-app' });
+  res.json({ ok: true, received: true, appId: 'rlm-pro-studio', sdkVersion: '3.0.0-cleanroom' });
 });`}
                       </pre>
                     </div>
@@ -1351,17 +1366,22 @@ app.post('/api/omega/webhook', express.raw({ type: 'application/json' }), async 
                 ) : (
                   <div className="space-y-3">
                     <div className="text-[10px] text-slate-400 leading-relaxed">
-                      Client-side handoff routing users directly to the centralized Omega App payment gateway.
+                      Client-side handoff routing paid checkouts to <code>${'{VITE_OMEGA_APP_URL}'}/pay</code> with sorted URLSearchParams HMAC-SHA256 <code>sig</code>.
                     </div>
                     <pre className="bg-slate-950 border border-slate-800 rounded-xl p-4 overflow-x-auto text-[10px] font-mono text-slate-300 leading-relaxed">
-{`export const initiateOmegaCheckout = async (tierId: 'creator' | 'pro' | 'producer') => {
+{`export const initiateOmegaCheckout = async (tierId: 'creator' | 'pro' | 'producer', userEmail: string) => {
   const response = await fetch('/api/omega/create-gateway-session', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ tierId })
+    body: JSON.stringify({
+      tierId,
+      userEmail,
+      railId: 'canada-rtr',
+      corridor: 'Global Pool C ($FOOD / $MED)'
+    })
   });
   const session = await response.json();
-  if (session.externalRedirect && session.gatewayUrl) {
+  if (session.gatewayUrl) {
     window.location.assign(session.gatewayUrl);
   }
 };`}

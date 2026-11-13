@@ -146,13 +146,7 @@ export const parseModelOutput = (text: string): { lyrics: string, metadata: stri
  * @returns A promise that resolves to the generated title string.
  */
 export const getApiKey = (): string => {
-  try {
-    if (typeof window !== 'undefined' && window.localStorage) {
-      const stored = localStorage.getItem('gemini_api_key') || localStorage.getItem('GEMINI_API_KEY') || localStorage.getItem('google_api_key') || localStorage.getItem('apiKey');
-      if (stored && stored.trim()) return stored.trim();
-    }
-  } catch {}
-  return process.env.API_KEY || process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY || '';
+  return process.env.API_KEY || process.env.GEMINI_API_KEY || '';
 };
 
 export const generateSongTitle = async (musicPrompt: string, lyricContext: string): Promise<string> => {

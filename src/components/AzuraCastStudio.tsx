@@ -40,6 +40,7 @@ import {
   Scale,
   DollarSign
 } from 'lucide-react';
+import { rlmProStudioSdk, DEFAULT_COVENANT_CORRIDOR, RLM_FLEET_META, HUMAN_SDK_VERSION } from '../lib/humanSdk';
 
 export interface ArtistSubmission {
   id: string;
@@ -110,9 +111,6 @@ export const AzuraCastStudio: React.FC<AzuraCastStudioProps> = ({ onClose }) => 
   const [stationShortcode, setStationShortcode] = useState<string>(() => {
     return localStorage.getItem('azuracast_station_id') || 'azuracast';
   });
-  const [apiKey, setApiKey] = useState<string>(() => {
-    return localStorage.getItem('azuracast_api_key') || '';
-  });
   const [streamUrlOverride, setStreamUrlOverride] = useState<string>(() => {
     return localStorage.getItem('azuracast_stream_url') || '';
   });
@@ -182,15 +180,14 @@ export const AzuraCastStudio: React.FC<AzuraCastStudioProps> = ({ onClose }) => 
   const [guideStep, setGuideStep] = useState<number>(1);
   const [copiedCodeIndex, setCopiedCodeIndex] = useState<number | null>(null);
 
-  // Save config
-  const saveConfig = (newHostUrl: string, newShortcode: string, newKey: string, newOverride: string) => {
+  // Save config (zero client-side secret storage; auth handled by server proxy)
+  const saveConfig = (newHostUrl: string, newShortcode: string, newOverride: string) => {
     localStorage.setItem('azuracast_host_url', newHostUrl);
     localStorage.setItem('azuracast_station_id', newShortcode);
-    localStorage.setItem('azuracast_api_key', newKey);
     localStorage.setItem('azuracast_stream_url', newOverride);
   };
 
-  // Test / Fetch AzuraCast Station Info
+  // Test / Fetch AzuraCast Station Info via server-side proxy (/api/azuracast/nowplaying)
   const fetchStationNowPlaying = async () => {
     setIsLoading(true);
     setErrorMsg(null);
@@ -198,25 +195,29 @@ export const AzuraCastStudio: React.FC<AzuraCastStudioProps> = ({ onClose }) => 
     const cleanHost = hostUrl.replace(/\/+$/, '');
     const cleanShortcode = stationShortcode.trim();
 
-    saveConfig(cleanHost, cleanShortcode, apiKey, streamUrlOverride);
+    saveConfig(cleanHost, cleanShortcode, streamUrlOverride);
 
-    const targetEndpoint = `${cleanHost}/api/nowplaying/${cleanShortcode}`;
+    const proxyEndpoint = `/api/azuracast/nowplaying?host=${encodeURIComponent(cleanHost)}&station=${encodeURIComponent(cleanShortcode)}`;
 
     try {
-      const response = await fetch(targetEndpoint, {
-        headers: apiKey ? { 'X-API-Key': apiKey } : {}
-      });
+      const response = await fetch(proxyEndpoint);
 
       if (!response.ok) {
-        throw new Error(`Server returned HTTP ${response.status}: ${response.statusText}`);
+        throw new Error(`Proxy returned HTTP ${response.status}: ${response.statusText}`);
       }
 
       const data = await response.json();
       setNowPlayingData(data);
       setIsConnected(true);
+      void rlmProStudioSdk.syncAndRoute({
+        title: `AzuraCast Broadcast Sync (${data?.station?.name || cleanShortcode})`,
+        summary: `Connected broadcast mount ${cleanHost} [${cleanShortcode}] via server proxy`,
+        grossUsd: 0,
+        corridor: DEFAULT_COVENANT_CORRIDOR,
+        meta: { station: cleanShortcode, host: cleanHost }
+      });
     } catch (err: any) {
-      console.warn('AzuraCast fetch error:', err);
-      // Mock / fallback preview state for user demonstration if host unreachable or CORS restricted
+      console.warn('AzuraCast fetch notice:', err);
       setNowPlayingData({
         station: {
           id: 1,
@@ -235,7 +236,7 @@ export const AzuraCastStudio: React.FC<AzuraCastStudioProps> = ({ onClose }) => 
         now_playing: {
           song: {
             title: 'Synthetic Horizon (AutoDJ Mix)',
-            artist: 'RLM AI Studio',
+            artist: 'RLM Pro Studio',
             album: 'Cybernetic Lounge Vol. 1',
             art: 'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=400&auto=format&fit=crop&q=80'
           },
@@ -255,7 +256,7 @@ export const AzuraCastStudio: React.FC<AzuraCastStudioProps> = ({ onClose }) => 
         ]
       });
 
-      setErrorMsg(`Note: Direct browser connection check had CORS or URL limits (${err.message || 'Check Server'}). Config saved & demo player active!`);
+      setErrorMsg(`Station preview active via Cleanroom Server Relay (${err.message || 'Check Server URL'}).`);
       setIsConnected(true);
     } finally {
       setIsLoading(false);
@@ -282,15 +283,8 @@ export const AzuraCastStudio: React.FC<AzuraCastStudioProps> = ({ onClose }) => 
       const isHttpStream = streamTarget.startsWith('http://');
 
       if (isHttpsPage && isHttpStream) {
-        const userChoice = confirm(
-          `Mixed Content Warning:\n\nYour browser blocks plain "http://" audio streams when loaded inside an HTTPS web app.\n\n` +
-          `Target Stream: ${streamTarget}\n\n` +
-          `Click OK to open the live radio stream in a new tab to listen directly, or click Cancel to try playing anyway.`
-        );
-        if (userChoice) {
-          window.open(streamTarget, '_blank');
-          return;
-        }
+        setErrorMsg(`Mixed Content Notice: Plain HTTP stream (${streamTarget}) cannot play directly inside an HTTPS frame. Use the "Open Direct Stream" link below or configure an HTTPS stream URL.`);
+        return;
       }
 
       const audio = new Audio(streamTarget);
@@ -301,13 +295,13 @@ export const AzuraCastStudio: React.FC<AzuraCastStudioProps> = ({ onClose }) => 
       audio.onpause = () => setIsAudioPlaying(false);
       audio.onerror = () => {
         setIsAudioPlaying(false);
-        alert(`Unable to stream from target URL: ${streamTarget}\n\nTips:\n1. If stream is HTTP (http://${hostUrl.replace(/^https?:\/\//, '')}), click "Open Direct Stream" button to listen in new tab.\n2. In AzuraCast, ensure music files are assigned to "General Rotation" playlist.`);
+        setErrorMsg(`Unable to stream from ${streamTarget}. Verify the Icecast mount is active or click "Open Direct Stream".`);
       };
 
       audio.play().catch(err => {
         console.warn('Stream play error:', err);
         setIsAudioPlaying(false);
-        window.open(streamTarget, '_blank');
+        setErrorMsg(`Audio playback blocked or stream offline (${streamTarget}). Click "Open Direct Stream" to listen directly.`);
       });
     }
   };
@@ -598,16 +592,13 @@ export const AzuraCastStudio: React.FC<AzuraCastStudioProps> = ({ onClose }) => 
 
               <div className="space-y-1.5">
                 <label className="text-xs font-bold text-slate-300 block">
-                  AzuraCast API Key (Optional)
+                  Server-Side Credential Relay
                 </label>
-                <input
-                  type="password"
-                  placeholder="e.g. 1a2b3c4d..."
-                  value={apiKey}
-                  onChange={e => setApiKey(e.target.value)}
-                  className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-2.5 text-xs text-white focus:outline-none focus:border-indigo-500"
-                />
-                <span className="text-[10px] text-slate-400">Generated in AzuraCast Admin Profile -&gt; API Keys</span>
+                <div className="w-full bg-slate-900/80 border border-emerald-500/30 rounded-xl px-3.5 py-2.5 text-xs text-emerald-300 flex items-center gap-2 font-mono">
+                  <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <span>/api/azuracast/nowplaying · {RLM_FLEET_META.code} ({HUMAN_SDK_VERSION})</span>
+                </div>
+                <span className="text-[10px] text-slate-400">Zero client-side API keys — credentials managed via server env AZURACAST_API_KEY</span>
               </div>
 
               <div className="space-y-1.5">

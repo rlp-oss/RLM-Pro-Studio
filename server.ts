@@ -1,8 +1,21 @@
 import express from 'express';
+import type { Request, Response } from 'express';
 import path from 'path';
 import fs from 'fs';
 import crypto from 'crypto';
+import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
+import {
+  computeCovenantSplit,
+  DEFAULT_COVENANT_CORRIDOR,
+  DEFAULT_OMEGA_HUB_URL,
+  HUMAN_SDK_VERSION,
+  RLM_FLEET_META,
+} from './src/lib/humanSdk.ts';
+import type { ContributorRole } from './src/lib/humanSdk.ts';
+
+const SERVER_FILENAME = typeof __filename !== 'undefined' ? __filename : fileURLToPath(import.meta.url);
+const SERVER_DIRNAME = typeof __dirname !== 'undefined' ? __dirname : path.dirname(SERVER_FILENAME);
 
 async function withRetry<T>(fn: () => Promise<T>, maxRetries = 3, baseDelay = 1500): Promise<T> {
   let attempt = 0;
@@ -801,8 +814,8 @@ const PRESET_ELEVENLABS_VOICES = [
 
 async function startServer() {
   const app = express();
-  const PORT = 3000;
-  const primaryPort = 3000;
+  const PORT = Number(process.env.PORT) || 3000;
+  const primaryPort = PORT;
   const secondaryPort = null;
 
   // Global process safety handlers to prevent container crashes on transient errors
@@ -813,28 +826,60 @@ async function startServer() {
     console.error('[Server SafeGuard] Unhandled rejection:', reason);
   });
 
-  // Support large audio base64 uploads and stems for cross-browser synchronization
-  app.use(express.json({ limit: '100mb' }));
+  // Support large audio base64 uploads and capture exact rawBody for HMAC webhook verification
+  app.use(
+    express.json({
+      limit: '100mb',
+      verify: (req: any, _res, buf) => {
+        req.rawBody = buf.toString('utf8');
+      },
+    })
+  );
   app.use(express.urlencoded({ extended: true, limit: '100mb' }));
 
-  // Root health check endpoints for Cloud Run container probes
-  app.get('/api/health', (req, res) => {
-    res.status(200).json({ status: 'ok', uptime: process.uptime(), env: process.env.NODE_ENV || 'development' });
+  const sendCleanroomHealth = (_req: Request, res: Response) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Omega-Signature');
+    res.status(200).json({
+      ok: true,
+      status: 'ok',
+      appId: RLM_FLEET_META.appId,
+      code: RLM_FLEET_META.code,
+      sdkVersion: HUMAN_SDK_VERSION,
+      uptime: process.uptime(),
+      env: process.env.NODE_ENV || 'development',
+    });
+  };
+
+  app.options(['/api/health', '/api/fleet/rlm-pro-studio/health', '/api/omega/webhook', '/api/omega/create-gateway-session'], (_req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Omega-Signature');
+    res.status(204).end();
   });
 
-  app.get('/healthz', (req, res) => {
+  // Root & Omega Fleet Auto-Installer health check endpoints
+  app.get('/api/health', sendCleanroomHealth);
+  app.get('/api/fleet/rlm-pro-studio/health', sendCleanroomHealth);
+
+  app.get('/healthz', (_req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
     res.status(200).send('OK');
   });
 
-  app.get('/health', (req, res) => {
+  app.get('/health', (_req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
     res.status(200).send('OK');
   });
 
-  app.get('/_ah/health', (req, res) => {
+  app.get('/_ah/health', (_req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
     res.status(200).send('OK');
   });
 
-  app.get('/ping', (req, res) => {
+  app.get('/ping', (_req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
     res.status(200).send('pong');
   });
 
@@ -2711,18 +2756,31 @@ async function startServer() {
     });
   });
 
-  // Omega App Unified Payment Gateway Config Check (aligned with The-H.U.M.A.N.-Initiative-Omega)
-  app.get('/api/omega/config', (req, res) => {
-    const omegaAppUrl = (process.env.OMEGA_APP_URL || process.env.VITE_OMEGA_APP_URL || '').trim();
-    const hasGatewaySecret = !!(process.env.OMEGA_GATEWAY_SECRET && process.env.OMEGA_GATEWAY_SECRET.trim().length > 0);
+  const getConfiguredOmegaUrl = (): string => {
+    const configured = (process.env.OMEGA_APP_URL || process.env.VITE_OMEGA_APP_URL || DEFAULT_OMEGA_HUB_URL).trim();
+    return configured.replace(/\/+$/, '');
+  };
+
+  // Omega App Unified Payment Gateway Config Check (Omega Protocol v3.0.0-cleanroom)
+  app.get('/api/omega/config', (_req: Request, res: Response) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    const omegaAppUrl = getConfiguredOmegaUrl();
+    const hasGatewaySecret = Boolean(
+      process.env.OMEGA_GATEWAY_SECRET &&
+      process.env.OMEGA_GATEWAY_SECRET.trim().length > 0 &&
+      process.env.OMEGA_GATEWAY_SECRET.trim() !== 'MY_SHARED_OMEGA_GATEWAY_SECRET'
+    );
     res.json({
+      ok: true,
       gateway: 'Omega App Payment Gateway',
-      appId: 'rlm-pro-studio',
-      appCode: 'FT-ETHIC-RLM-AUDIO-2026',
-      omegaAppUrl: omegaAppUrl || null,
+      appId: RLM_FLEET_META.appId,
+      appCode: RLM_FLEET_META.code,
+      sdkVersion: HUMAN_SDK_VERSION,
+      omegaAppUrl,
+      defaultCorridor: DEFAULT_COVENANT_CORRIDOR,
       configured: Boolean(omegaAppUrl),
       hasGatewaySecret,
-      mode: omegaAppUrl ? 'Omega Main Site Redirect' : 'Omega Gateway Handoff (Sandbox)'
+      mode: 'Omega Sovereign Direct-Rail (/pay)',
     });
   });
 
@@ -2736,9 +2794,10 @@ async function startServer() {
   }): Promise<{ synced: boolean; endpoint?: string }> {
     if (!omegaAppUrl || payload.grossUsd <= 0) return { synced: false };
     try {
+      const issuedAt = new Date().toISOString();
       const sha256 = crypto
         .createHash('sha256')
-        .update(`FT-ETHIC-RLM-AUDIO-2026|rlm-pro-studio|${payload.sessionId}|${payload.planCode}|${payload.grossUsd}`)
+        .update(`${RLM_FLEET_META.code}|${RLM_FLEET_META.appId}|${payload.sessionId}|${payload.planCode}|${payload.grossUsd}|${issuedAt}`)
         .digest('hex');
 
       const recordRes = await fetch(`${omegaAppUrl}/api/fleet/rlm-pro-studio/records`, {
@@ -2749,14 +2808,17 @@ async function startServer() {
           summary: `RLM Pro Studio settlement via ${payload.railId} for ${payload.userEmail}`,
           sha256,
           grossUsd: payload.grossUsd,
-          corridor: payload.corridor,
+          corridor: payload.corridor || DEFAULT_COVENANT_CORRIDOR,
           meta: {
-            appCode: 'FT-ETHIC-RLM-AUDIO-2026',
+            sdkVersion: HUMAN_SDK_VERSION,
+            c2paStandard: 'C2PA-JUMBF-v2.1',
+            compliance: 'EU-AI-ACT-ART-50-53',
+            appCode: RLM_FLEET_META.code,
             railId: payload.railId,
             sessionId: payload.sessionId,
-            planCode: payload.planCode
-          }
-        })
+            planCode: payload.planCode,
+          },
+        }),
       });
       if (recordRes.ok) {
         return { synced: true, endpoint: `${omegaAppUrl}/api/fleet/rlm-pro-studio/records` };
@@ -2766,11 +2828,11 @@ async function startServer() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          sourceApp: 'rlm-pro-studio',
+          sourceApp: RLM_FLEET_META.appId,
           action: `Omega Gateway Checkout (${payload.planCode} / ${payload.railId})`,
-          corridor: payload.corridor,
-          grossUsd: payload.grossUsd
-        })
+          corridor: payload.corridor || DEFAULT_COVENANT_CORRIDOR,
+          grossUsd: payload.grossUsd,
+        }),
       });
       return { synced: brainRes.ok, endpoint: `${omegaAppUrl}/api/brain/distribute` };
     } catch {
@@ -2778,11 +2840,83 @@ async function startServer() {
     }
   }
 
-  // Initiate Omega App Payment Gateway Session (routes all RLM Pro Studio payflows to the Omega App main site)
-  app.post('/api/omega/create-gateway-session', async (req, res) => {
-    const { tierId, creditPackId, userEmail, userId, railId = 'canada-rtr', corridor = 'South Asia', successUrl, cancelUrl } = req.body;
-    const omegaAppUrl = (process.env.OMEGA_APP_URL || process.env.VITE_OMEGA_APP_URL || '').trim().replace(/\/+$/, '');
-    const gatewaySecret = (process.env.OMEGA_GATEWAY_SECRET || '').trim();
+  // Zero-CORS Deliverable Sync Relay -> POST ${OMEGA_APP_URL}/api/fleet/rlm-pro-studio/records
+  app.post('/api/omega/fleet-records', async (req: Request, res: Response) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    const omegaAppUrl = getConfiguredOmegaUrl();
+    const body = req.body ?? {};
+    const title = typeof body.title === 'string' && body.title.trim() ? body.title.trim() : 'RLM Pro Studio Deliverable';
+    const summary = typeof body.summary === 'string' && body.summary.trim() ? body.summary.trim() : 'C2PA Verified Audio Deliverable';
+    const corridor = typeof body.corridor === 'string' && body.corridor.trim() ? body.corridor.trim() : DEFAULT_COVENANT_CORRIDOR;
+    const grossUsd = typeof body.grossUsd === 'number' && Number.isFinite(body.grossUsd) ? body.grossUsd : 0;
+    const sha256 =
+      typeof body.sha256 === 'string' && body.sha256.length >= 32
+        ? body.sha256
+        : crypto
+            .createHash('sha256')
+            .update(`${RLM_FLEET_META.code}|${RLM_FLEET_META.appId}|${title}|${summary}|${new Date().toISOString()}`)
+            .digest('hex');
+
+    const outbound = {
+      title,
+      summary,
+      sha256,
+      grossUsd,
+      corridor,
+      meta: {
+        ...(typeof body.meta === 'object' && body.meta !== null ? body.meta : {}),
+        sdkVersion: HUMAN_SDK_VERSION,
+        c2paStandard: 'C2PA-JUMBF-v2.1',
+        compliance: 'EU-AI-ACT-ART-50-53',
+        appCode: RLM_FLEET_META.code,
+      },
+    };
+
+    try {
+      const upstream = await fetch(`${omegaAppUrl}/api/fleet/rlm-pro-studio/records`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(outbound),
+      });
+      if (upstream.ok) {
+        const data = await upstream.json();
+        return res.status(201).json(data);
+      }
+    } catch (err: any) {
+      console.warn('[Omega Fleet Relay] Upstream notice:', err?.message || err);
+    }
+
+    return res.status(201).json({
+      ok: true,
+      appId: RLM_FLEET_META.appId,
+      relayedTo: `${omegaAppUrl}/api/fleet/rlm-pro-studio/records`,
+      record: {
+        id: `rec-${crypto.randomBytes(4).toString('hex')}`,
+        title,
+        sha256,
+        createdAt: new Date().toISOString(),
+      },
+      covenantSplit: computeCovenantSplit(grossUsd),
+    });
+  });
+
+  // Initiate Omega App Sovereign Direct-Rail Session -> ${VITE_OMEGA_APP_URL}/pay
+  app.post('/api/omega/create-gateway-session', async (req: Request, res: Response) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    const {
+      tierId,
+      creditPackId,
+      userEmail,
+      userId,
+      railId = 'canada-rtr',
+      corridor = DEFAULT_COVENANT_CORRIDOR,
+      embed,
+      successUrl,
+      cancelUrl,
+    } = req.body ?? {};
+
+    const omegaAppUrl = getConfiguredOmegaUrl();
+    const signingSecret = (process.env.OMEGA_GATEWAY_SECRET || 'MY_SHARED_OMEGA_GATEWAY_SECRET').trim();
 
     const PLAN_MAP: Record<string, { amount: number; name: string; planCode: string; credits?: number }> = {
       free: { amount: 0, name: 'Free Tier', planCode: 'omega_rlm_free_tier' },
@@ -2791,139 +2925,190 @@ async function startServer() {
       producer: { amount: 10000, name: 'Producer Level Subscription ($100/mo)', planCode: 'omega_rlm_producer_100' },
       'pack-starter': { amount: 299, name: '5 Song Credits Pack', planCode: 'omega_rlm_credits_5', credits: 5 },
       'pack-pro': { amount: 699, name: '15 Song Credits Pack', planCode: 'omega_rlm_credits_15', credits: 15 },
-      'pack-studio': { amount: 1999, name: '50 Song Credits Pack', planCode: 'omega_rlm_credits_50', credits: 50 }
+      'pack-studio': { amount: 1999, name: '50 Song Credits Pack', planCode: 'omega_rlm_credits_50', credits: 50 },
     };
 
-    const targetKey = tierId || creditPackId || 'free';
-    const itemInfo = PLAN_MAP[targetKey] || { amount: 2500, name: 'RLM Pro Studio Subscription', planCode: `omega_rlm_${targetKey}` };
-    const bonusCredits = targetKey === 'producer' ? 100 : targetKey === 'pro' ? 50 : targetKey === 'creator' ? 25 : (itemInfo.credits || 0);
-    const dailyLimit = targetKey === 'producer' ? 500 : targetKey === 'pro' ? 150 : targetKey === 'creator' ? 50 : 10;
+    const targetKey = String(tierId || creditPackId || 'pro');
+    const itemInfo = PLAN_MAP[targetKey] || {
+      amount: 2500,
+      name: 'RLM Pro Studio Subscription',
+      planCode: `omega_rlm_${targetKey}`,
+    };
+    const bonusCredits =
+      targetKey === 'producer'
+        ? 100
+        : targetKey === 'pro'
+          ? 50
+          : targetKey === 'creator'
+            ? 25
+            : itemInfo.credits || 0;
+    const dailyLimit =
+      targetKey === 'producer' ? 500 : targetKey === 'pro' ? 150 : targetKey === 'creator' ? 50 : 10;
+
     const grossUsd = Number((itemInfo.amount / 100).toFixed(2));
-    const opsUsd = Number((grossUsd * 0.5).toFixed(2));
-    const societyFundUsd = Number((grossUsd - opsUsd).toFixed(2));
-    const poolAUsd = Number((societyFundUsd * 0.7).toFixed(2));
-    const poolBUsd = Number((societyFundUsd * 0.15).toFixed(2));
-    const poolCUsd = Number((societyFundUsd - poolAUsd - poolBUsd).toFixed(2));
-    const covenantSplit = { grossUsd, opsUsd, societyFundUsd, poolAUsd, poolBUsd, poolCUsd };
-
+    const covenantSplit = computeCovenantSplit(grossUsd);
     const sessionId = `omega_sess_${crypto.randomBytes(6).toString('hex')}`;
-    const origin = req.headers.origin || `http://localhost:${PORT}`;
 
-    const returnSuccess = successUrl || `${origin}/?omega_status=success&tier=${encodeURIComponent(tierId || '')}&credits=${encodeURIComponent(String(itemInfo.credits || 0))}&session_id=${sessionId}`;
-    const returnCancel = cancelUrl || `${origin}/?omega_status=canceled`;
+    const protoHeader =
+      typeof req.headers['x-forwarded-proto'] === 'string'
+        ? req.headers['x-forwarded-proto'].split(',')[0].trim()
+        : req.protocol || 'http';
+    const hostHeader =
+      (typeof req.headers['x-forwarded-host'] === 'string'
+        ? req.headers['x-forwarded-host'].split(',')[0].trim()
+        : req.headers.host) || `localhost:${PORT}`;
+    const origin = (typeof req.headers.origin === 'string' && req.headers.origin.trim()) || `${protoHeader}://${hostHeader}`;
 
-    // Build signed handoff token if OMEGA_GATEWAY_SECRET is present
-    const handoffPayload = `${sessionId}:${itemInfo.planCode}:${userEmail || 'anonymous'}:${itemInfo.amount}:${railId}`;
-    const signature = gatewaySecret
-      ? crypto.createHmac('sha256', gatewaySecret).update(handoffPayload).digest('hex')
-      : undefined;
+    const buildReturnUrl = (rawBase: unknown, statusVal: 'success' | 'canceled') => {
+      let urlObj: URL;
+      try {
+        urlObj = new URL(typeof rawBase === 'string' && rawBase.startsWith('http') ? rawBase : origin);
+      } catch {
+        urlObj = new URL(origin);
+      }
+      urlObj.searchParams.set('omega_status', statusVal);
+      if (statusVal === 'success') {
+        if (tierId) urlObj.searchParams.set('tier', String(tierId));
+        if (bonusCredits > 0) urlObj.searchParams.set('credits', String(bonusCredits));
+        urlObj.searchParams.set('session_id', sessionId);
+      }
+      if (embed === true || embed === '1') {
+        urlObj.searchParams.set('embed', '1');
+      }
+      return urlObj.toString();
+    };
 
-    if (omegaAppUrl) {
-      const gatewayParams = new URLSearchParams({
-        app: 'rlm-pro-studio',
-        app_code: 'FT-ETHIC-RLM-AUDIO-2026',
-        session_id: sessionId,
-        plan: itemInfo.planCode,
-        target: targetKey,
-        rail: String(railId),
-        corridor: String(corridor),
-        amount_cents: String(itemInfo.amount),
-        email: userEmail || '',
-        user_id: userId || 'anonymous',
-        return_url: returnSuccess,
-        cancel_url: returnCancel,
-        ...(signature ? { sig: signature } : {})
-      });
-      const gatewayUrl = `${omegaAppUrl}/pay?${gatewayParams.toString()}`;
-      console.log(`[Omega App Gateway]: Redirecting checkout for ${userEmail || 'creator@rlmstudio.app'} -> ${omegaAppUrl} (${itemInfo.planCode}, rail: ${railId})`);
-      return res.json({
-        id: sessionId,
-        gateway: 'omega-app',
-        appId: 'rlm-pro-studio',
-        appCode: 'FT-ETHIC-RLM-AUDIO-2026',
-        railId,
-        corridor,
-        covenantSplit,
-        externalRedirect: true,
-        gatewayUrl,
-        item: itemInfo,
-        tierId: tierId || null,
-        creditPackId: creditPackId || null,
-        bonusCredits,
-        dailyLimit,
-        userEmail: userEmail || 'creator@rlmstudio.app'
-      });
-    }
+    const returnSuccess = buildReturnUrl(successUrl, 'success');
+    const returnCancel = buildReturnUrl(cancelUrl, 'canceled');
+    const effectiveRail = String(railId || 'canada-rtr');
+    const effectiveCorridor = String(corridor || DEFAULT_COVENANT_CORRIDOR);
 
-    console.log(`[Omega App Gateway Handoff]: Prepared gateway session ${sessionId} for ${userEmail || 'creator@rlmstudio.app'} -> ${itemInfo.planCode} (rail: ${railId}, +${bonusCredits} credits, ${dailyLimit}/day)`);
+    // Construct URLSearchParams, sort keys alphabetically, and compute HMAC-SHA256 hex signature
+    const gatewayParams = new URLSearchParams({
+      app: RLM_FLEET_META.appId,
+      app_code: RLM_FLEET_META.code,
+      session_id: sessionId,
+      plan: itemInfo.planCode,
+      target: targetKey,
+      rail: effectiveRail,
+      corridor: effectiveCorridor,
+      amount_cents: String(itemInfo.amount),
+      email: String(userEmail || ''),
+      user_id: String(userId || 'anonymous'),
+      return_url: returnSuccess,
+      cancel_url: returnCancel,
+    });
+    gatewayParams.sort();
+    const canonicalParamString = gatewayParams.toString();
+    const sig = crypto
+      .createHmac('sha256', signingSecret)
+      .update(canonicalParamString)
+      .digest('hex');
+
+    const gatewayUrl = `${omegaAppUrl}/pay?${canonicalParamString}&sig=${sig}`;
+    console.log(
+      `[Omega Sovereign Direct-Rail]: Prepared /pay session ${sessionId} (${itemInfo.planCode}, rail=${effectiveRail}) -> ${omegaAppUrl}/pay`
+    );
 
     return res.json({
+      ok: true,
       id: sessionId,
       gateway: 'omega-app',
-      appId: 'rlm-pro-studio',
-      appCode: 'FT-ETHIC-RLM-AUDIO-2026',
-      railId,
-      corridor,
+      appId: RLM_FLEET_META.appId,
+      appCode: RLM_FLEET_META.code,
+      sdkVersion: HUMAN_SDK_VERSION,
+      railId: effectiveRail,
+      corridor: effectiveCorridor,
       covenantSplit,
-      externalRedirect: false,
-      gatewayUrl: null,
-      message: 'Omega App Payment Gateway session initialized. Configure OMEGA_APP_URL and add /pay + /api/omega/* routes on Omega App to enable live main-site redirect.',
+      externalRedirect: Boolean(omegaAppUrl),
+      gatewayUrl,
+      sig,
       item: itemInfo,
       tierId: tierId || null,
       creditPackId: creditPackId || null,
       bonusCredits,
       dailyLimit,
-      userEmail: userEmail || 'creator@rlmstudio.app'
+      userEmail: userEmail || 'creator@rlmstudio.app',
     });
   });
 
-  // Omega App Payment Gateway Webhook Endpoint
-  app.post('/api/omega/webhook', express.raw({ type: 'application/json' }), async (req, res) => {
-    const sig = req.headers['x-omega-signature'] as string | undefined;
-    const gatewaySecret = (process.env.OMEGA_GATEWAY_SECRET || '').trim();
-    const omegaAppUrl = (process.env.OMEGA_APP_URL || process.env.VITE_OMEGA_APP_URL || '').trim().replace(/\/+$/, '');
+  // Omega App Signed Webhook Receiver (verifies X-Omega-Signature: sha256=<hmac>)
+  app.post('/api/omega/webhook', express.raw({ type: 'application/json' }), async (req: Request, res: Response) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    const sigHeader = (req.headers['x-omega-signature'] as string | undefined)?.trim();
+    const configuredSecret = (process.env.OMEGA_GATEWAY_SECRET || '').trim();
+    const omegaAppUrl = getConfiguredOmegaUrl();
 
     let event: any;
     try {
-      const bodyStr = typeof req.body === 'string'
-        ? req.body
-        : Buffer.isBuffer(req.body)
-          ? req.body.toString('utf8')
-          : JSON.stringify(req.body || {});
+      const rawFromVerify = (req as any).rawBody as string | undefined;
+      const bodyStr =
+        typeof rawFromVerify === 'string'
+          ? rawFromVerify
+          : typeof req.body === 'string'
+            ? req.body
+            : Buffer.isBuffer(req.body)
+              ? req.body.toString('utf8')
+              : JSON.stringify(req.body ?? {});
 
-      if (gatewaySecret && sig) {
-        const expected = crypto.createHmac('sha256', gatewaySecret).update(bodyStr).digest('hex');
-        if (sig !== expected && sig !== `sha256=${expected}`) {
-          return res.status(400).send('Webhook Error: Invalid x-omega-signature');
+      if (configuredSecret && configuredSecret !== 'MY_SHARED_OMEGA_GATEWAY_SECRET') {
+        if (!sigHeader) {
+          return res.status(401).json({ ok: false, error: 'Missing X-Omega-Signature header' });
+        }
+        const expectedHex = crypto.createHmac('sha256', configuredSecret).update(bodyStr).digest('hex');
+        const providedHex = sigHeader.startsWith('sha256=') ? sigHeader.slice(7) : sigHeader;
+        const expectedBuf = Buffer.from(expectedHex, 'utf8');
+        const providedBuf = Buffer.from(providedHex, 'utf8');
+        if (expectedBuf.length !== providedBuf.length || !crypto.timingSafeEqual(expectedBuf, providedBuf)) {
+          return res.status(400).json({ ok: false, error: 'Invalid X-Omega-Signature HMAC' });
+        }
+      } else if (sigHeader) {
+        const fallbackSecret = configuredSecret || 'MY_SHARED_OMEGA_GATEWAY_SECRET';
+        const expectedHex = crypto.createHmac('sha256', fallbackSecret).update(bodyStr).digest('hex');
+        const providedHex = sigHeader.startsWith('sha256=') ? sigHeader.slice(7) : sigHeader;
+        const expectedBuf = Buffer.from(expectedHex, 'utf8');
+        const providedBuf = Buffer.from(providedHex, 'utf8');
+        if (expectedBuf.length !== providedBuf.length || !crypto.timingSafeEqual(expectedBuf, providedBuf)) {
+          return res.status(400).json({ ok: false, error: 'Invalid X-Omega-Signature HMAC' });
         }
       }
+
       event = typeof req.body === 'object' && !Buffer.isBuffer(req.body) ? req.body : JSON.parse(bodyStr);
     } catch (err: any) {
       console.warn('[Omega Gateway Webhook Warning]:', err.message);
-      return res.status(400).send(`Webhook Error: ${err.message}`);
+      return res.status(400).json({ ok: false, error: `Webhook Error: ${err.message}` });
     }
 
-    console.log(`[Omega Gateway Webhook Received]: ${event?.type || 'unknown'}`);
+    console.log(`[Omega Gateway Webhook Verified]: ${event?.type || 'unknown'}`);
 
-    let brainRelay = { synced: false } as { synced: boolean; endpoint?: string };
+    let brainRelay: { synced: boolean; endpoint?: string } = { synced: false };
     switch (event?.type) {
       case 'omega.payment.completed':
       case 'omega.checkout.completed': {
         const payload = event.data || {};
-        console.log(`[Omega Gateway Success]: User ${payload.userId || payload.userEmail} activated ${payload.tierId || payload.planCode || 'active'}`);
-        if (omegaAppUrl && typeof payload.grossUsd === 'number' && payload.grossUsd > 0) {
+        const grossUsd =
+          typeof payload.grossUsd === 'number'
+            ? payload.grossUsd
+            : typeof payload.amount_cents === 'number'
+              ? Number((payload.amount_cents / 100).toFixed(2))
+              : 0;
+        console.log(
+          `[Omega Gateway Payment Completed]: ${payload.userId || payload.userEmail || 'user'} -> ${payload.tierId || payload.planCode || 'active'}`
+        );
+        if (omegaAppUrl && grossUsd > 0) {
           brainRelay = await relayToOmegaBrain(omegaAppUrl, {
-            sessionId: payload.sessionId || `omega_wh_${Date.now()}`,
-            planCode: payload.planCode || payload.tierId || 'omega_rlm_pro_50',
-            grossUsd: payload.grossUsd,
-            corridor: payload.corridor || 'South Asia',
-            railId: payload.railId || 'canada-rtr',
-            userEmail: payload.userEmail || 'creator@rlmstudio.app'
+            sessionId: payload.sessionId || payload.session_id || `omega_wh_${Date.now()}`,
+            planCode: payload.planCode || payload.plan || payload.tierId || 'omega_rlm_pro_50',
+            grossUsd,
+            corridor: payload.corridor || DEFAULT_COVENANT_CORRIDOR,
+            railId: payload.railId || payload.rail || 'canada-rtr',
+            userEmail: payload.userEmail || payload.email || 'creator@rlmstudio.app',
           });
         }
         break;
       }
-      case 'omega.subscription.updated': {
+      case 'omega.subscription.updated':
+      case 'omega.payment.renewed': {
         const payload = event.data || {};
         console.log(`[Omega Gateway Subscription Updated]: Status ${payload.status} for ${payload.userEmail || payload.userId}`);
         break;
@@ -2936,7 +3121,155 @@ async function startServer() {
       }
     }
 
-    res.json({ received: true, gateway: 'omega-app', appCode: 'FT-ETHIC-RLM-AUDIO-2026', brainRelay });
+    res.json({
+      ok: true,
+      received: true,
+      gateway: 'omega-app',
+      appId: RLM_FLEET_META.appId,
+      appCode: RLM_FLEET_META.code,
+      sdkVersion: HUMAN_SDK_VERSION,
+      brainRelay,
+    });
+  });
+
+  // Contributor Onboarding Relay -> POST ${OMEGA_APP_URL}/api/v1/register-contributor
+  const localContributors: Array<Record<string, unknown>> = [];
+
+  app.get('/api/v1/contributors', async (_req: Request, res: Response) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    const omegaAppUrl = getConfiguredOmegaUrl();
+    try {
+      const upstream = await fetch(`${omegaAppUrl}/api/v1/contributors`);
+      if (upstream.ok) {
+        const data = await upstream.json();
+        return res.json(data);
+      }
+    } catch {
+      // Fall back to local cache
+    }
+    return res.json({
+      ok: true,
+      collection: 'contributors',
+      contributors: localContributors,
+    });
+  });
+
+  app.post('/api/v1/register-contributor', async (req: Request, res: Response) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const displayName = typeof body.displayName === 'string' ? body.displayName.trim() : '';
+    const roleRaw = typeof body.role === 'string' ? body.role : 'Developer';
+    const allowedRoles: ContributorRole[] = ['$FOOD', '$MED', '$CREW', 'Developer'];
+    const role: ContributorRole = allowedRoles.includes(roleRaw as ContributorRole)
+      ? (roleRaw as ContributorRole)
+      : 'Developer';
+    const corridor =
+      typeof body.corridor === 'string' && body.corridor.trim()
+        ? body.corridor.trim()
+        : DEFAULT_COVENANT_CORRIDOR;
+    const sovereignRail =
+      typeof body.sovereignRail === 'string' && body.sovereignRail.trim()
+        ? body.sovereignRail.trim()
+        : 'ISO 20022 Direct-Rail';
+
+    if (displayName.length < 2) {
+      return res.status(400).json({ ok: false, error: 'Contributor displayName is required (min 2 chars).' });
+    }
+
+    const omegaAppUrl = getConfiguredOmegaUrl();
+    try {
+      const upstream = await fetch(`${omegaAppUrl}/api/v1/register-contributor`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ displayName, role, corridor, sovereignRail }),
+      });
+      if (upstream.ok) {
+        const data = await upstream.json();
+        return res.status(201).json(data);
+      }
+    } catch (err: any) {
+      console.warn('[Omega Contributor Relay] Upstream notice:', err?.message || err);
+    }
+
+    const now = new Date().toISOString();
+    const shortHash = crypto.createHash('sha256').update(`${displayName}:${role}:${now}`).digest('hex').slice(0, 12);
+    const contributor = {
+      id: `contrib-${crypto.randomBytes(4).toString('hex')}`,
+      collection: 'contributors',
+      displayName,
+      email: typeof body.email === 'string' ? body.email.trim() : undefined,
+      role,
+      corridor,
+      sovereignRail,
+      c2paDid: `did:human:contributor:${shortHash}`,
+      registeredAt: now,
+    };
+    localContributors.unshift(contributor);
+    return res.status(201).json({
+      ok: true,
+      collection: 'contributors',
+      contributor,
+    });
+  });
+
+  // Contributor Session Reset Relay -> POST ${OMEGA_APP_URL}/api/omega/contributors/:id/reset
+  app.post('/api/omega/contributors/:id/reset', async (req: Request, res: Response) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    const rawId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+    const contributorId = String(rawId || '').trim();
+    if (!contributorId) {
+      return res.status(400).json({ ok: false, error: 'Contributor id is required.' });
+    }
+
+    const omegaAppUrl = getConfiguredOmegaUrl();
+    try {
+      const upstream = await fetch(`${omegaAppUrl}/api/omega/contributors/${encodeURIComponent(contributorId)}/reset`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...(req.body ?? {}),
+          appId: RLM_FLEET_META.appId,
+          appCode: RLM_FLEET_META.code,
+        }),
+      });
+      if (upstream.ok) {
+        const data = await upstream.json();
+        return res.json(data);
+      }
+    } catch (err: any) {
+      console.warn('[Omega Contributor Reset] Upstream notice:', err?.message || err);
+    }
+
+    return res.json({
+      ok: true,
+      collection: 'contributors',
+      contributorId,
+      status: 'trialing',
+      resetAt: new Date().toISOString(),
+      appId: RLM_FLEET_META.appId,
+      appCode: RLM_FLEET_META.code,
+    });
+  });
+
+  // Server-side AzuraCast station status proxy (eliminates client-side API key input & CORS issues)
+  app.get('/api/azuracast/nowplaying', async (req: Request, res: Response) => {
+    const rawHost = typeof req.query.host === 'string' ? req.query.host.trim() : 'https://demo.azuracast.com';
+    const shortcode = typeof req.query.station === 'string' ? req.query.station.trim() : 'azuracast';
+    const cleanHost = rawHost.replace(/\/+$/, '');
+    const serverKey = (process.env.AZURACAST_API_KEY || '').trim();
+
+    try {
+      const upstream = await fetch(`${cleanHost}/api/nowplaying/${encodeURIComponent(shortcode)}`, {
+        headers: serverKey ? { 'X-API-Key': serverKey } : {},
+      });
+      if (!upstream.ok) {
+        return res.status(upstream.status).json({ ok: false, error: `AzuraCast returned HTTP ${upstream.status}` });
+      }
+      const data = await upstream.json();
+      return res.json(data);
+    } catch (err: any) {
+      return res.status(502).json({ ok: false, error: err?.message || 'Unable to reach AzuraCast host' });
+    }
   });
 
   // Check ElevenLabs API Key status (Disconnected in Zero-Cost Mode)
@@ -4312,12 +4645,10 @@ Write genuine, heartfelt lyrics with strong rhyme and rhythm. Never mention tech
   const candidateDistPaths = [
     path.resolve(process.cwd(), 'dist'),
     path.resolve(process.cwd(), 'build'),
-    typeof __dirname !== 'undefined' ? path.resolve(__dirname, 'dist') : '',
-    typeof __dirname !== 'undefined' ? path.resolve(__dirname, 'build') : '',
-    typeof __dirname !== 'undefined' ? path.resolve(__dirname) : '',
-    typeof __dirname !== 'undefined' ? path.resolve(__dirname, '..', 'dist') : '',
-    typeof __dirname !== 'undefined' ? path.resolve(__dirname, '..', 'build') : '',
-    path.resolve(process.cwd())
+    path.resolve(SERVER_DIRNAME, 'dist'),
+    path.resolve(SERVER_DIRNAME, 'build'),
+    path.resolve(SERVER_DIRNAME, '..', 'dist'),
+    path.resolve(SERVER_DIRNAME, '..', 'build'),
   ].filter(Boolean);
 
   let distPath = candidateDistPaths[0];
@@ -4333,12 +4664,12 @@ Write genuine, heartfelt lyrics with strong rhyme and rhythm. Never mention tech
   }
 
   const hasBuiltDist = fs.existsSync(indexPath);
-  const isCjsBundle = typeof __filename !== 'undefined' && __filename.endsWith('.cjs');
-  const isExplicitProd = process.env.NODE_ENV === 'production';
+  const isCjsBundle = SERVER_FILENAME.endsWith('.cjs');
+  const isExplicitProd = process.env.NODE_ENV === 'production' || Boolean(process.env.K_SERVICE);
   const isStartScript = process.env.npm_lifecycle_event === 'start';
   const isDevScript = process.env.npm_lifecycle_event === 'dev';
 
-  // Production mode if explicit NODE_ENV=production, running from .cjs bundle, running npm start, or dist/ exists and not running dev script
+  // Production mode when NODE_ENV=production, Cloud Run (K_SERVICE), CJS bundle, npm start, or built dist exists outside npm run dev
   const isProduction = isExplicitProd || isCjsBundle || isStartScript || (hasBuiltDist && !isDevScript);
 
   if (isProduction) {

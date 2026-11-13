@@ -163,8 +163,10 @@ export const OMEGA_FLEET_APP_META = {
   appId: 'rlm-pro-studio',
   badgeAppId: 'rlm-pro-studio',
   appCode: 'FT-ETHIC-RLM-AUDIO-2026',
+  sdkVersion: '3.0.0-cleanroom',
   name: 'RLM Pro Studio',
-  defaultCorridor: 'South Asia',
+  defaultCorridor: 'Global Pool C ($FOOD / $MED)',
+  omegaHubUrl: 'https://ais-dev-b6dlwftu346m6wednr2k3n-321940249756.us-east1.run.app',
   repoUrl: 'https://github.com/rlp-oss/The-H.U.M.A.N.-Initiative-Omega',
 } as const;
 
@@ -220,13 +222,6 @@ export const OMEGA_SOVEREIGN_RAILS: OmegaSovereignRail[] = [
   },
 ];
 
-export function computeCovenantSplit(grossUsd: number) {
-  const gross = Number(Math.max(0, grossUsd).toFixed(2));
-  const opsUsd = Number((gross * 0.5).toFixed(2));
-  const societyFundUsd = Number((gross - opsUsd).toFixed(2));
-  const poolAUsd = Number((societyFundUsd * 0.7).toFixed(2));
-  const poolBUsd = Number((societyFundUsd * 0.15).toFixed(2));
-  const poolCUsd = Number((societyFundUsd - poolAUsd - poolBUsd).toFixed(2));
-  return { grossUsd: gross, opsUsd, societyFundUsd, poolAUsd, poolBUsd, poolCUsd };
-}
+export { computeCovenantSplit } from '../lib/humanSdk';
+
 

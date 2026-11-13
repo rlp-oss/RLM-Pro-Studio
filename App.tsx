@@ -38,6 +38,13 @@ import { compileLyriaInstructions } from './src/utils/lyriaPromptCompiler';
 import { GenerationQueueConsole } from './src/components/GenerationQueueConsole';
 import { uploadSingleTrackCompleteToDrive, scanAndRelinkDriveAudio } from './src/services/googleDriveHubService';
 import { exportSongsAsOrganizedZip, resolveFullStudioWavBlob } from './src/services/exportService';
+import {
+  rlmProStudioSdk,
+  signC2paManifest,
+  DEFAULT_COVENANT_CORRIDOR,
+  RLM_FLEET_META,
+  HUMAN_SDK_VERSION
+} from './src/lib/humanSdk';
 import { 
   getFreeTierRenewalInfo, 
   recordFreeTierQuotaExhausted, 
@@ -899,15 +906,26 @@ const App: React.FC = () => {
     }
   }, [billingToast]);
 
-  // Listen to Omega App Payment Gateway return URL search params (e.g. ?omega_status=success&tier=producer)
+  const [isEmbedMode] = useState<boolean>(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      return params.get('embed') === '1' || params.get('embed') === 'true';
+    } catch {
+      return false;
+    }
+  });
+
+  // Listen to Omega Hub Sovereign Direct-Rail (/pay) return_url params (?omega_status=success&tier=...&session_id=...)
   useEffect(() => {
     try {
       const params = new URLSearchParams(window.location.search);
       const omegaStatus = params.get('omega_status');
       const tierParam = params.get('tier');
       const creditsParam = params.get('credits');
+      const sessionIdParam = params.get('session_id');
 
       if (omegaStatus === 'success' || tierParam) {
+        const sessionLabel = sessionIdParam ? ` (Session ${sessionIdParam})` : '';
         if (tierParam && (tierParam === 'producer' || tierParam === 'pro' || tierParam === 'creator' || tierParam === 'free')) {
           setUserTier(tierParam as SubscriptionTierId);
           try { localStorage.setItem('lyria_user_tier', tierParam); } catch {}
@@ -921,7 +939,7 @@ const App: React.FC = () => {
           }
           setBillingToast({
             title: `🎉 ${SUBSCRIPTION_TIERS[tierParam as SubscriptionTierId]?.name || 'Producer Level'} Activated!`,
-            message: `Omega App Gateway payment verified. Your daily song limit and bonus credits are active.`
+            message: `Omega Sovereign Direct-Rail settlement verified${sessionLabel}. Daily allowance and bonus credits are active.`
           });
         } else if (creditsParam) {
           const added = parseInt(creditsParam, 10) || 10;
@@ -932,12 +950,18 @@ const App: React.FC = () => {
           });
           setBillingToast({
             title: `⚡ +${added} Song Credits Credited!`,
-            message: `Omega App Gateway verified. Added song credits are available for use.`
+            message: `Omega Sovereign Direct-Rail settlement verified${sessionLabel}. Credits are ready for studio generation.`
           });
         }
 
-        // Clean up URL parameters cleanly
-        const cleanUrl = window.location.pathname;
+        // Preserve ?embed=1 when cleaning checkout return params
+        const cleanSearch = new URLSearchParams();
+        if (params.get('embed') === '1' || params.get('embed') === 'true') {
+          cleanSearch.set('embed', '1');
+        }
+        const cleanUrl = cleanSearch.toString()
+          ? `${window.location.pathname}?${cleanSearch.toString()}`
+          : window.location.pathname;
         window.history.replaceState({}, document.title, cleanUrl);
       }
     } catch (e) {
@@ -3239,12 +3263,6 @@ const App: React.FC = () => {
     }
   }, [googleAccessToken, projects]);
 
-  const handleSelectKey = async () => {
-    if ((window as any).aistudio?.openSelectKey) {
-      await (window as any).aistudio.openSelectKey();
-    }
-  };
-
   const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []);
     if (!files.length) return;
@@ -4834,19 +4852,6 @@ const App: React.FC = () => {
       return;
     }
 
-    // Check for API key if Pro or Clip model is selected
-    if (duration === 'Pro' || duration === 'Clip (30s)') {
-      if ((window as any).aistudio?.hasSelectedApiKey) {
-        const hasKey = await (window as any).aistudio.hasSelectedApiKey();
-        if (!hasKey) {
-          if ((window as any).aistudio?.openSelectKey) {
-            await (window as any).aistudio.openSelectKey();
-          }
-          return; // Stop generation so the user can select the key and try again
-        }
-      }
-    }
-
     setIsTriggering(true);
     setTimeout(() => setIsTriggering(false), 200);
 
@@ -4903,19 +4908,6 @@ const App: React.FC = () => {
     if (!isUnlimitedUser && currentTotalCost + projectedCost > globalCostCap) {
       alert(`Budget Cap Reached! Your current spending is $${currentTotalCost.toFixed(2)} / $${globalCostCap.toFixed(2)}. Adding this track ($${projectedCost.toFixed(3)}) would exceed your set cap. Please increase your cap in the Budget Control Center.`);
       return;
-    }
-
-    // Check for API key if Pro or Clip model is selected
-    if (duration === 'Pro' || duration === 'Clip (30s)') {
-      if ((window as any).aistudio?.hasSelectedApiKey) {
-        const hasKey = await (window as any).aistudio.hasSelectedApiKey();
-        if (!hasKey) {
-          if ((window as any).aistudio?.openSelectKey) {
-            await (window as any).aistudio.openSelectKey();
-          }
-          return;
-        }
-      }
     }
 
     setIsTriggering(true);
@@ -5116,19 +5108,6 @@ const App: React.FC = () => {
       return;
     }
 
-    // Check for API key if Pro or Clip model is selected
-    if (duration === 'Pro' || duration === 'Clip (30s)') {
-      if ((window as any).aistudio?.hasSelectedApiKey) {
-        const hasKey = await (window as any).aistudio.hasSelectedApiKey();
-        if (!hasKey) {
-          if ((window as any).aistudio?.openSelectKey) {
-            await (window as any).aistudio.openSelectKey();
-          }
-          return;
-        }
-      }
-    }
-
     setIsTriggering(true);
     setTimeout(() => setIsTriggering(false), 200);
 
@@ -5261,17 +5240,6 @@ const App: React.FC = () => {
     if (!isUnlimitedUser && currentTotalCost + projectedCost > globalCostCap) {
       alert(`Budget Cap Reached! Your current spending is $${currentTotalCost.toFixed(2)} / $${globalCostCap.toFixed(2)}. Adding this track ($${projectedCost.toFixed(3)}) would exceed your set cap. Please increase your cap in the Budget Control Center.`);
       return;
-    }
-
-    // Check API Key
-    if ((window as any).aistudio?.hasSelectedApiKey) {
-      const hasKey = await (window as any).aistudio.hasSelectedApiKey();
-      if (!hasKey) {
-        if ((window as any).aistudio?.openSelectKey) {
-          await (window as any).aistudio.openSelectKey();
-        }
-        return;
-      }
     }
 
     const selectedVoice = customVoices.find(v => v.id === testerVoiceId);
@@ -5481,19 +5449,6 @@ const App: React.FC = () => {
       return;
     }
 
-    // Check for API key if Pro or Clip model is selected
-    if (activeDuration === 'Pro' || activeDuration === 'Clip (30s)') {
-      if ((window as any).aistudio?.hasSelectedApiKey) {
-        const hasKey = await (window as any).aistudio.hasSelectedApiKey();
-        if (!hasKey) {
-          if ((window as any).aistudio?.openSelectKey) {
-            await (window as any).aistudio.openSelectKey();
-          }
-          return; // Stop generation so the user can select the key and try again
-        }
-      }
-    }
-
     // Check tier daily generation limits and extra credits
     const isFreeRegen = overrides?.isFreeRegeneration === true;
     if (!isFreeRegen && !isUnlimitedUser) {
@@ -5627,19 +5582,6 @@ const App: React.FC = () => {
     if (!isUnlimitedUser && currentTotalCost + totalBulkCost > globalCostCap) {
       alert(`Budget Cap Notice: Generating ${config.tracks.length} tracks would cost ~$${totalBulkCost.toFixed(2)}. Your current spending is $${currentTotalCost.toFixed(2)} / $${globalCostCap.toFixed(2)}. Please increase your budget cap in the Control Center to continue.`);
       return;
-    }
-
-    // Check for API key if Pro model is selected
-    if (config.duration === 'Pro' || config.duration === 'Clip (30s)') {
-      if ((window as any).aistudio?.hasSelectedApiKey) {
-        const hasKey = await (window as any).aistudio.hasSelectedApiKey();
-        if (!hasKey) {
-          if ((window as any).aistudio?.openSelectKey) {
-            await (window as any).aistudio.openSelectKey();
-          }
-          return;
-        }
-      }
     }
 
     const activeCustomModel = customModels.find(m => m.id === selectedLyriaModelId);
@@ -6978,6 +6920,34 @@ Provide:
       link.click();
       document.body.removeChild(link);
       setTimeout(() => URL.revokeObjectURL(blobUrl), 10000);
+
+      // Sign exported artifact in Web Crypto SHA-256 (C2PA-JUMBF-v2.1, EU-AI-ACT-ART-50-53) & sync to Omega Hub
+      void (async () => {
+        const manifest = await signC2paManifest(
+          result.title || cleanTitle,
+          JSON.stringify({
+            id: result.id,
+            title: result.title,
+            artist: result.artist,
+            isrc: result.isrc,
+            bpm: result.bpm,
+            wavBytes: blob.size
+          })
+        );
+        await rlmProStudioSdk.syncAndRoute({
+          title: `${result.title || cleanTitle} — Lossless WAV Master`,
+          summary: `Exported 44.1kHz stereo WAV master signed with ${manifest.standard} (${manifest.euAiActCompliance})`,
+          grossUsd: 0,
+          corridor: DEFAULT_COVENANT_CORRIDOR,
+          contentPayload: JSON.stringify(manifest),
+          meta: {
+            exportFormat: 'WAV_44_1KHZ_STEREO',
+            trackId: result.id,
+            isrc: result.isrc,
+            sha256: manifest.sha256
+          }
+        });
+      })();
     } catch (err) {
       console.warn("Download failed, using direct fallback anchor:", err);
       const playableUrl = getPlayableAudioUrl(rawAudio, result.id);
@@ -7049,15 +7019,24 @@ Provide:
     setIsZipping(projectId);
     try {
       const albumName = (project.name || 'Album').trim().replace(/[/\\?%*:|"<>\s]+/g, '_');
-      await exportSongsAsOrganizedZip(
+      const zipBlob = await exportSongsAsOrganizedZip(
         completedTracks,
-        `${albumName}_Organized_Master_Package.zip`,
+        `${albumName}_Organized_Master_Package`,
         (status) => {
-          console.log(`[ZIP Export] ${status}`);
-        }
+          console.log(`[ZIP Export] ${status.currentStep} (${status.percent}%)`);
+        },
+        getPlayableAudioUrl
       );
+      const zipUrl = URL.createObjectURL(zipBlob);
+      const link = document.createElement('a');
+      link.href = zipUrl;
+      link.download = `${albumName}_Organized_Master_Package.zip`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      setTimeout(() => URL.revokeObjectURL(zipUrl), 10000);
     } catch (error: any) {
-      alert(`Failed to export album: ${error.message || error}`);
+      setVaultNotification(`⚠️ Failed to export album: ${error.message || error}`);
     } finally {
       setIsZipping(null);
     }
@@ -7255,7 +7234,7 @@ Provide:
     );
   }
 
-  if (!user && !hasEnteredGuestMode) {
+  if (!user && !hasEnteredGuestMode && !isEmbedMode) {
     return (
       <React.Suspense fallback={
         <div className="min-h-screen flex flex-col items-center justify-center bg-slate-950 text-white gap-3">
@@ -7296,6 +7275,7 @@ Provide:
       </div>
     }>
       <div className="h-screen flex flex-col overflow-hidden" onClick={() => setActiveSelector(null)}>
+      {!isEmbedMode && (
       <nav className="sticky top-0 z-50 glass border-b border-gray-200/50 min-h-14 flex items-center px-3 sm:px-6 justify-between flex-wrap py-1.5 sm:py-0 gap-2">
         <div className="flex items-center gap-3 cursor-pointer shrink-0">
           <button onClick={(e) => { e.stopPropagation(); setIsSidebarOpen(prev => !prev); }} className="p-1.5 md:p-2 rounded-lg hover:bg-slate-100 transition-colors text-slate-600"><Menu className="w-5 h-5 sm:w-6 sm:h-6" /></button><div className="flex items-center gap-2" onClick={() => setIsIntegrationsModalOpen(true)}>
@@ -7312,12 +7292,12 @@ Provide:
             <Sparkles className="w-3 h-3 text-purple-600" />
             <span className="hidden xs:inline">Integrations</span>
           </button>
-          <button 
-            onClick={handleSelectKey} 
-            className="text-[9px] sm:text-[10px] font-bold text-blue-600 uppercase tracking-wider hover:underline px-1 py-0.5 shrink-0"
+          <span
+            className="hidden lg:inline-flex items-center px-2 py-0.5 bg-emerald-50 border border-emerald-200 rounded-md font-mono text-[9px] font-bold text-emerald-700 shrink-0"
+            title={`H.U.M.A.N. Cleanroom SDK ${HUMAN_SDK_VERSION}`}
           >
-            API Key
-          </button>
+            {RLM_FLEET_META.code}
+          </span>
           <CostMeterHeaderWidget
             totalAccruedCost={getProjectsTotalCost(projects)}
             globalCostCap={globalCostCap}
@@ -7442,6 +7422,7 @@ Provide:
           )}
         </div>
       </nav>
+      )}
 
       <main className="flex-1 w-full flex overflow-hidden animate-in fade-in duration-300">
         {isSidebarOpen && (
@@ -7501,28 +7482,32 @@ Provide:
           <TesterConsole onClose={() => setIsAdminConsoleOpen(false)} />
         ) : (
           <>
-            {/* Desktop & Larger Monitor Optimization Instruction Banner */}
-            <div className="mb-6 bg-gradient-to-r from-purple-950/90 via-slate-900 to-indigo-950/90 border border-purple-800/50 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs shadow-lg">
-              <div className="flex items-center gap-3 text-purple-200">
-                <span className="p-2 bg-purple-500/20 text-purple-300 rounded-xl border border-purple-500/30 shrink-0">
-                  <Monitor className="w-4 h-4" />
-                </span>
-                <div>
-                  <span className="font-bold text-white tracking-wide">Desktop & Widescreen Studio Mode: </span>
-                  <span className="text-purple-300">For the best results with Sheet Music notation, chord timelines, multitrack lyrics, and stem editing, use on a larger monitor or desktop browser.</span>
+            {!isEmbedMode && (
+              <>
+                {/* Desktop & Larger Monitor Optimization Instruction Banner */}
+                <div className="mb-6 bg-gradient-to-r from-purple-950/90 via-slate-900 to-indigo-950/90 border border-purple-800/50 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs shadow-lg">
+                  <div className="flex items-center gap-3 text-purple-200">
+                    <span className="p-2 bg-purple-500/20 text-purple-300 rounded-xl border border-purple-500/30 shrink-0">
+                      <Monitor className="w-4 h-4" />
+                    </span>
+                    <div>
+                      <span className="font-bold text-white tracking-wide">Desktop &amp; Widescreen Studio Mode: </span>
+                      <span className="text-purple-300">For the best results with Sheet Music notation, chord timelines, multitrack lyrics, and stem editing, use on a larger monitor or desktop browser.</span>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="px-3 py-1 bg-purple-500/20 text-purple-300 font-mono text-[11px] font-bold rounded-full border border-purple-500/40">
+                      🖥️ Full Width Active
+                    </span>
+                  </div>
                 </div>
-              </div>
-              <div className="flex items-center gap-2">
-                <span className="px-3 py-1 bg-purple-500/20 text-purple-300 font-mono text-[11px] font-bold rounded-full border border-purple-500/40">
-                  🖥️ Full Width Active
-                </span>
-              </div>
-            </div>
 
-            <section className="text-center mb-6 sm:mb-8 space-y-1.5 sm:space-y-2">
-              <h1 className="text-2xl sm:text-4xl md:text-5xl font-extrabold tracking-tight text-gray-900 leading-tight">AI Radio Station Builder</h1>
-              <p className="text-xs sm:text-base text-gray-500 max-w-2xl mx-auto font-light leading-relaxed">Generate 10-song broadcast batches with Google Lyria AI, manage on-air rotation playlists, and stream continuous radio lineups.</p>
-            </section>
+                <section className="text-center mb-6 sm:mb-8 space-y-1.5 sm:space-y-2">
+                  <h1 className="text-2xl sm:text-4xl md:text-5xl font-extrabold tracking-tight text-gray-900 leading-tight">AI Radio Station Builder</h1>
+                  <p className="text-xs sm:text-base text-gray-500 max-w-2xl mx-auto font-light leading-relaxed">Generate 10-song broadcast batches with Google Lyria AI, manage on-air rotation playlists, and stream continuous radio lineups.</p>
+                </section>
+              </>
+            )}
 
         <div className="space-y-8 mb-8 sm:mb-12 relative z-10">
           {/* Full-Width Workspace Column */}

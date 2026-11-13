@@ -33,13 +33,10 @@ export interface TranscribeLyricsResponse {
  * Sends audio to server to transcribe vocal lyrics using Gemini transcribe models.
  */
 export async function transcribeSongVocals(params: TranscribeLyricsParams): Promise<TranscribeLyricsResponse> {
-  const apiKey = typeof window !== 'undefined' ? (localStorage.getItem('gemini_api_key') || '') : '';
-
   const response = await fetch('/api/lyrics/transcribe', {
     method: 'POST',
     headers: {
-      'Content-Type': 'application/json',
-      ...(apiKey ? { 'x-gemini-key': apiKey } : {})
+      'Content-Type': 'application/json'
     },
     body: JSON.stringify(params)
   });

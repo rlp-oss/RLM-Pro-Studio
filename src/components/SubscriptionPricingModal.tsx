@@ -21,6 +21,7 @@ import {
   OMEGA_SOVEREIGN_RAILS,
   computeCovenantSplit
 } from '../config/subscriptionTiers';
+import { DEFAULT_OMEGA_HUB_URL, DEFAULT_COVENANT_CORRIDOR, HUMAN_SDK_VERSION } from '../lib/humanSdk';
 
 interface SubscriptionPricingModalProps {
   isOpen: boolean;
@@ -105,17 +106,46 @@ export const SubscriptionPricingModal: React.FC<SubscriptionPricingModalProps> =
   const executeOmegaGatewayCheckout = async (e: React.FormEvent) => {
     e.preventDefault();
     setIsProcessing(true);
-    setProcessingStep('Connecting to Omega App Payment Gateway...');
+    setProcessingStep('Signing Sovereign Direct-Rail (/pay) HMAC-SHA256 handoff...');
 
     try {
       const selectedRail = OMEGA_SOVEREIGN_RAILS.find(r => r.id === selectedRailId) || OMEGA_SOVEREIGN_RAILS[0];
-      const targetPayload = selectedTierId
-        ? { tierId: selectedTierId, userEmail, railId: selectedRail.id, corridor: OMEGA_FLEET_APP_META.defaultCorridor }
-        : selectedPack
-        ? { creditPackId: selectedPack.id, userEmail, railId: selectedRail.id, corridor: OMEGA_FLEET_APP_META.defaultCorridor }
-        : { tierId: 'producer', userEmail, railId: selectedRail.id, corridor: OMEGA_FLEET_APP_META.defaultCorridor };
+      const isEmbedded = typeof window !== 'undefined' && (
+        new URLSearchParams(window.location.search).get('embed') === '1' ||
+        new URLSearchParams(window.location.search).get('embed') === 'true'
+      );
+      const baseOriginPath = typeof window !== 'undefined'
+        ? `${window.location.origin}${window.location.pathname}`
+        : '';
 
-      setProcessingStep('Creating Omega App Gateway handoff session...');
+      const targetPayload = selectedTierId
+        ? {
+            tierId: selectedTierId,
+            userEmail,
+            userId: userEmail,
+            railId: selectedRail.id || 'canada-rtr',
+            corridor: DEFAULT_COVENANT_CORRIDOR,
+            embed: isEmbedded
+          }
+        : selectedPack
+        ? {
+            creditPackId: selectedPack.id,
+            userEmail,
+            userId: userEmail,
+            railId: selectedRail.id || 'canada-rtr',
+            corridor: DEFAULT_COVENANT_CORRIDOR,
+            embed: isEmbedded
+          }
+        : {
+            tierId: 'producer',
+            userEmail,
+            userId: userEmail,
+            railId: selectedRail.id || 'canada-rtr',
+            corridor: DEFAULT_COVENANT_CORRIDOR,
+            embed: isEmbedded
+          };
+
+      setProcessingStep('Requesting signed Omega Sovereign Direct-Rail session...');
       let data: any = null;
       try {
         const res = await fetch('/api/omega/create-gateway-session', {
@@ -123,17 +153,16 @@ export const SubscriptionPricingModal: React.FC<SubscriptionPricingModalProps> =
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             ...targetPayload,
-            successUrl: window.location.href,
-            cancelUrl: window.location.href
+            cancelUrl: isEmbedded ? `${baseOriginPath}?embed=1` : baseOriginPath
           })
         });
         data = await res.json();
       } catch (fErr) {
-        console.warn('Omega Gateway network notice, using local handoff fallback:', fErr);
+        console.warn('Omega Gateway network notice:', fErr);
       }
 
-      if (data?.externalRedirect && data?.gatewayUrl) {
-        setProcessingStep('Redirecting to Omega App Main Site Payment Gateway...');
+      if (data?.gatewayUrl) {
+        setProcessingStep('Redirecting to Omega Hub Sovereign Direct-Rail (/pay)...');
         window.location.assign(data.gatewayUrl);
         return;
       }
@@ -320,7 +349,7 @@ export const SubscriptionPricingModal: React.FC<SubscriptionPricingModalProps> =
 
           <div className="text-xs text-slate-400 flex items-center gap-2">
             <ShieldCheck className="w-4 h-4 text-emerald-400" />
-            <span>Instant sandbox confirmation • Cancel anytime</span>
+            <span>Sovereign Direct-Rail (/pay) • HMAC-SHA256 Signed • {HUMAN_SDK_VERSION}</span>
           </div>
         </div>
 
@@ -334,7 +363,7 @@ export const SubscriptionPricingModal: React.FC<SubscriptionPricingModalProps> =
                   ✓
                 </div>
                 <div className="absolute -bottom-1 -right-1 px-2 py-0.5 bg-purple-600 text-[10px] font-black uppercase tracking-wider text-white rounded-full border border-purple-400 shadow-md">
-                  Sandbox Active
+                  Direct-Rail Verified
                 </div>
               </div>
 
@@ -484,6 +513,7 @@ export const SubscriptionPricingModal: React.FC<SubscriptionPricingModalProps> =
                     ? selectedPack.price
                     : 0;
                   const split = computeCovenantSplit(grossAmount);
+                  const omegaPayUrl = `${(import.meta.env.VITE_OMEGA_APP_URL || DEFAULT_OMEGA_HUB_URL).replace(/\/+$/, '')}/pay`;
                   return (
                     <div className="p-4 bg-slate-900/70 border border-slate-800 rounded-xl space-y-2 text-xs text-slate-300">
                       <div className="flex justify-between">
@@ -491,21 +521,33 @@ export const SubscriptionPricingModal: React.FC<SubscriptionPricingModalProps> =
                         <span className="font-mono text-white">{userEmail}</span>
                       </div>
                       <div className="flex justify-between">
-                        <span className="text-slate-400">50/50 Covenant Split:</span>
-                        <span className="font-mono text-emerald-300">
-                          ${split.opsUsd.toFixed(2)} Ops / ${split.societyFundUsd.toFixed(2)} Society Fund
-                        </span>
+                        <span className="text-slate-400">50% Infrastructure &amp; Ops:</span>
+                        <span className="font-mono text-slate-200">${split.opsUsd.toFixed(2)} USD</span>
                       </div>
                       <div className="flex justify-between">
-                        <span className="text-slate-400">Pool Allocation (70/15/15):</span>
-                        <span className="font-mono text-slate-200">
-                          A: ${split.poolAUsd.toFixed(2)} · B: ${split.poolBUsd.toFixed(2)} · C: ${split.poolCUsd.toFixed(2)}
-                        </span>
+                        <span className="text-slate-400">50% Society Covenant Fund:</span>
+                        <span className="font-mono text-emerald-300">${split.societyFundUsd.toFixed(2)} USD</span>
+                      </div>
+                      <div className="flex justify-between text-[11px] pl-2 border-l-2 border-emerald-500/40">
+                        <span className="text-slate-400">Pool A Creators (70% / 35% gross):</span>
+                        <span className="font-mono text-emerald-200">${split.poolAUsd.toFixed(2)}</span>
+                      </div>
+                      <div className="flex justify-between text-[11px] pl-2 border-l-2 border-indigo-500/40">
+                        <span className="text-slate-400">Pool B Stewards &amp; Commons (15% / 7.5%):</span>
+                        <span className="font-mono text-indigo-200">${split.poolBUsd.toFixed(2)}</span>
+                      </div>
+                      <div className="flex justify-between text-[11px] pl-2 border-l-2 border-amber-500/40">
+                        <span className="text-slate-400">Pool C Aid $FOOD / $MED (15% / 7.5%):</span>
+                        <span className="font-mono text-amber-200">${split.poolCUsd.toFixed(2)}</span>
+                      </div>
+                      <div className="flex justify-between pt-1 border-t border-slate-800">
+                        <span className="text-slate-400">Corridor:</span>
+                        <span className="font-mono text-amber-300">{DEFAULT_COVENANT_CORRIDOR}</span>
                       </div>
                       <div className="flex justify-between">
-                        <span className="text-slate-400">Omega Gateway Target:</span>
-                        <span className="font-mono text-purple-300">
-                          {import.meta.env.VITE_OMEGA_APP_URL || 'The-H.U.M.A.N.-Initiative-Omega'}
+                        <span className="text-slate-400">Direct-Rail Endpoint:</span>
+                        <span className="font-mono text-purple-300 truncate max-w-[260px]" title={omegaPayUrl}>
+                          {omegaPayUrl}
                         </span>
                       </div>
                     </div>
