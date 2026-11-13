@@ -1,0 +1,74 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>RLM Pro Studio</title>
+    <meta name="description" content="RLM Pro Studio — Professional Music Production, Broadcast & Provenance Suite for the H.U.M.A.N. Initiative Ecosystem powered by Google Lyria AI.">
+    <meta property="og:title" content="RLM Pro Studio">
+    <meta property="og:description" content="RLM Pro Studio — Professional Music Production, Broadcast & Provenance Suite for the H.U.M.A.N. Initiative Ecosystem powered by Google Lyria AI.">
+    <meta property="og:type" content="website">
+    <meta name="twitter:card" content="summary_large_image">
+    <script>
+      (function() {
+        var isBenign = function(str) {
+          if (!str) return false;
+          var s = (typeof str === 'string' ? str : (str.message || str.stack || '' + str)).toLowerCase();
+          return s.indexOf('metamask') !== -1 ||
+                 s.indexOf('ethereum') !== -1 ||
+                 s.indexOf('wallet') !== -1 ||
+                 s.indexOf('web3') !== -1 ||
+                 s.indexOf('chrome-extension') !== -1 ||
+                 s.indexOf('moz-extension') !== -1 ||
+                 s.indexOf('solana') !== -1 ||
+                 s.indexOf('phantom') !== -1 ||
+                 s.indexOf('coinbase') !== -1 ||
+                 s.indexOf('error restoring session') !== -1 ||
+                 s.indexOf('failed to connect to metamask') !== -1 ||
+                 s.indexOf('websocket closed without opened') !== -1 ||
+                 s.indexOf('[vite] failed to connect to websocket') !== -1;
+        };
+
+        window.addEventListener('unhandledrejection', function(e) {
+          var reason = e.reason || '';
+          if (isBenign(reason)) {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+          }
+        }, true);
+
+        window.addEventListener('error', function(e) {
+          var msg = e.message || (e.error && e.error.message) || '';
+          var fn = e.filename || '';
+          if (isBenign(msg) || isBenign(fn)) {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+          }
+        }, true);
+
+        // Filter console.error / console.warn for external extension logs
+        var origError = console.error;
+        console.error = function() {
+          for (var i = 0; i < arguments.length; i++) {
+            if (isBenign(arguments[i])) return;
+          }
+          origError.apply(console, arguments);
+        };
+
+        var origWarn = console.warn;
+        console.warn = function() {
+          for (var i = 0; i < arguments.length; i++) {
+            if (isBenign(arguments[i])) return;
+          }
+          origWarn.apply(console, arguments);
+        };
+      })();
+    </script>
+    <link rel="stylesheet" href="/index.css">
+</head>
+<body>
+    <div id="root"></div>
+<script type="module" src="/index.tsx"></script>
+</body>
+</html>

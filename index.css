@@ -1,0 +1,86 @@
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap');
+@import "tailwindcss";
+
+body {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    background-color: #fbfbfd;
+    color: #1d1d1f;
+}
+
+.glass {
+    background: rgba(255, 255, 255, 0.72);
+    backdrop-filter: saturate(180%) blur(20px);
+}
+
+.apple-gradient {
+    background: linear-gradient(135deg, #007aff 0%, #00c6ff 100%);
+}
+
+.creative-gradient {
+    background: linear-gradient(135deg, #ff3b30 0%, #ff9500 100%);
+}
+
+.music-gradient {
+    background: linear-gradient(135deg, #af52de 0%, #ff2d55 100%);
+    border-radius: 14px;
+    box-shadow: inset 0 1px 1.5px rgba(255, 255, 255, 0.38), inset 0 -1px 2px rgba(0, 0, 0, 0.22);
+    transition: transform 0.35s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.35s cubic-bezier(0.16, 1, 0.3, 1), filter 0.35s ease;
+}
+
+@keyframes hover-glow {
+    0%, 100% {
+        box-shadow: inset 0 1px 2px rgba(255, 255, 255, 0.45), inset 0 -1px 3px rgba(0, 0, 0, 0.25), 0 4px 25px rgba(175, 82, 222, 0.45), 0 0 35px rgba(255, 45, 85, 0.35);
+    }
+    50% {
+        box-shadow: inset 0 1px 3px rgba(255, 255, 255, 0.55), inset 0 -1px 3px rgba(0, 0, 0, 0.35), 0 6px 35px rgba(175, 82, 222, 0.7), 0 0 50px rgba(255, 45, 85, 0.55);
+    }
+}
+
+.music-gradient:hover,
+.result-card-hover:hover .music-gradient {
+    transform: scale(1.035);
+    filter: brightness(1.12);
+    animation: hover-glow 2.2s infinite ease-in-out;
+}
+
+.result-card-hover {
+    transition: transform 0.35s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.35s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.35s ease;
+}
+
+.result-card-hover:hover {
+    transform: translateY(-4px);
+    box-shadow: 0 16px 40px -10px rgba(175, 82, 222, 0.22), 0 8px 24px -6px rgba(255, 45, 85, 0.15);
+    border-color: rgba(175, 82, 222, 0.4);
+}
+
+.card-shadow {
+    box-shadow: 0 4px 24px rgba(0,0,0,0.04);
+}
+
+.card-shadow:hover {
+    box-shadow: 0 8px 32px rgba(0,0,0,0.08);
+}
+
+input:focus, textarea:focus {
+    outline: none;
+    border-color: #007aff;
+    box-shadow: 0 0 0 4px rgba(0, 122, 255, 0.1);
+}
+
+/* Custom Scrollbar */
+::-webkit-scrollbar {
+    width: 8px;
+}
+
+::-webkit-scrollbar-track {
+    background: #f1f1f1;
+}
+
+::-webkit-scrollbar-thumb {
+    background: #ccc;
+    border-radius: 10px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+    background: #aaa;
+}

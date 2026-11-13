@@ -1,0 +1,40 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+bun.lock
+bun.lockb
+*.local
+
+# Media and cache stores
+data/audio_store/*
+!data/audio_store/.gitkeep
+data/cover_store/*
+!data/cover_store/.gitkeep
+data/video_store/*
+!data/video_store/.gitkeep
+data/karaoke_store/*
+!data/karaoke_store/.gitkeep
+data/lyrics_store/*
+!data/lyrics_store/.gitkeep
+*.mp3
+*.wav
+*.flac
+*.ogg
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?

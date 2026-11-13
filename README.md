@@ -1,11 +1,20 @@
-<div align="center">
+# RLM Pro Studio
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+**RLM Pro Studio** (`rlm-pro-studio`) is the professional AI music production, broadcast automation, and provenance verification suite within the **H.U.M.A.N. Initiative** ecosystem, powered by Google Lyria & Gemini AI.
 
-  <h1>Built with AI Studio</h2>
+## Run Locally
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+**Prerequisites:** Node.js 22+
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+1. Install dependencies:
+   `npm install`
+2. Set `GEMINI_API_KEY` in `.env.local` (or Secrets in AI Studio)
+3. Run the studio server on port 3000:
+   `npm run dev`
 
-</div>
+## Production Build
+
+```bash
+npm run build
+npm start
+```

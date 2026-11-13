@@ -1,0 +1,10 @@
+{
+  "name": "RLM Pro Studio",
+  "description": "RLM Pro Studio — Professional Music Production, Broadcast & Provenance Suite for the H.U.M.A.N. Initiative Ecosystem powered by Google Lyria AI.",
+  "requestFramePermissions": [
+    "microphone"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

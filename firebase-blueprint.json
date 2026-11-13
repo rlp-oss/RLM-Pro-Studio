@@ -1,0 +1,35 @@
+{
+  "collections": {
+    "users": {
+      "fields": {
+        "email": "string",
+        "displayName": "string",
+        "photoURL": "string",
+        "createdAt": "timestamp"
+      },
+      "subcollections": {
+        "projects": {
+          "fields": {
+            "name": "string",
+            "createdAt": "string",
+            "costCap": "number",
+            "results": "array"
+          }
+        },
+        "rvc_presets": {
+          "fields": {
+            "name": "string",
+            "pitchShift": "number",
+            "indexRate": "number",
+            "filterRadius": "number",
+            "protectVoiceless": "number",
+            "modelUrl": "string",
+            "indexUrl": "string",
+            "apiMode": "string",
+            "createdAt": "timestamp"
+          }
+        }
+      }
+    }
+  }
+}
