@@ -9,10 +9,11 @@ import {
   ChevronDown, 
   Check,
   Grid,
-  Globe
+  Globe,
+  Mic
 } from 'lucide-react';
 
-export type StudioMode = 'radio' | 'batch' | 'create' | 'remix' | 'distribution';
+export type StudioMode = 'radio' | 'batch' | 'create' | 'remix' | 'vocal-tester' | 'distribution';
 
 interface ModeDefinition {
   id: StudioMode;
@@ -73,6 +74,18 @@ const STUDIO_MODES: ModeDefinition[] = [
     activeBorder: 'border-emerald-600',
     activeText: 'text-emerald-600 font-extrabold',
     activeBg: 'bg-emerald-50/70'
+  },
+  {
+    id: 'vocal-tester',
+    label: 'Vocal Tester Studio',
+    shortLabel: 'Vocal Tester',
+    subtitle: 'Audition trained & preset vocal models with custom Emotion, lyrics & backing tracks',
+    icon: Mic,
+    accentColor: 'amber',
+    activeBorder: 'border-amber-600',
+    activeText: 'text-amber-700 font-extrabold',
+    activeBg: 'bg-amber-50/70',
+    badge: 'Vocal Lab'
   },
   {
     id: 'distribution',
@@ -181,7 +194,7 @@ export const StudioModeTabs: React.FC<StudioModeTabsProps> = ({
             <div className="absolute right-0 top-full mt-2 w-72 sm:w-80 bg-white border border-gray-200 rounded-2xl shadow-2xl z-50 p-2 animate-in fade-in zoom-in-95 duration-150">
               <div className="px-3 py-2 border-b border-gray-100 flex items-center justify-between">
                 <span className="text-xs font-extrabold uppercase tracking-wider text-gray-500">Radio Station Workspace</span>
-                <span className="text-[10px] font-mono text-purple-600 font-bold">4 Modes</span>
+                <span className="text-[10px] font-mono text-purple-600 font-bold">{STUDIO_MODES.length} Modes</span>
               </div>
               <div className="py-1 space-y-1">
                 {STUDIO_MODES.map((mode) => {

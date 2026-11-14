@@ -137,6 +137,7 @@ export interface SongResult {
     voiceId: string;
     lyricsToSing: string;
     backingTrackId: string; // The ID of the background track, or 'none'
+    emotion?: string;
   } | null;
   chordsAndSheetMusic?: ChordsAndSheetMusicData;
   // Google Drive Cloud Vault integration

@@ -39,6 +39,17 @@ const PRESET_LYRICS_PROMPTS = [
   { label: '🎙️ Radio Intro', text: 'Welcome to RLM Studio FM. Creating your AI tracks in real time.' }
 ];
 
+const PRESET_VOCAL_EMOTIONS = [
+  'Neutral',
+  'Happy',
+  'Sad',
+  'Energetic',
+  'Passionate',
+  'Melancholic',
+  'Calm',
+  'Aggressive'
+] as const;
+
 export const ElevenLabsVoiceStudio: React.FC<ElevenLabsVoiceStudioProps> = ({ 
   onLoadVoiceModel,
   userTier = 'free',
@@ -48,6 +59,7 @@ export const ElevenLabsVoiceStudio: React.FC<ElevenLabsVoiceStudioProps> = ({
   const tierConfig = getTierConfig(userTier);
   const voiceLimit = tierConfig.voiceModelsLimit;
   const [selectedVoiceId, setSelectedVoiceId] = useState<string>(PRESET_ELEVENLABS_VOICES[0].voice_id);
+  const [selectedEmotion, setSelectedEmotion] = useState<string>('Neutral');
   const [loadingVoices, setLoadingVoices] = useState(false);
   
   const [sampleText, setSampleText] = useState('Shining like gold in the city lights, we own the night and feel alive!');
@@ -90,7 +102,7 @@ export const ElevenLabsVoiceStudio: React.FC<ElevenLabsVoiceStudioProps> = ({
     setIsSynthesizing(true);
     setAudioError(null);
     try {
-      const url = await synthesizeElevenLabsSpeech(selectedVoiceId, sampleText.trim());
+      const url = await synthesizeElevenLabsSpeech(selectedVoiceId, sampleText.trim(), 'free_neural_v1', undefined, selectedEmotion);
       setGeneratedAudioUrl(url);
     } catch (err: any) {
       console.error('Voice synthesis failed:', err);
@@ -367,7 +379,50 @@ export const ElevenLabsVoiceStudio: React.FC<ElevenLabsVoiceStudioProps> = ({
           </div>
         </div>
 
-        {/* STEP 3: Generate Button */}
+        {/* STEP 3: Select Vocal Emotion */}
+        <div className="space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <label htmlFor="elevenlabs-emotion-select" className="text-xs font-extrabold uppercase tracking-wider text-purple-900 flex items-center gap-1.5">
+              <span className="w-5 h-5 rounded-full bg-purple-600 text-white text-[10px] font-black flex items-center justify-center">3</span>
+              <span>Vocal Emotion & Mood</span>
+            </label>
+            <span className="text-[11px] font-bold text-purple-700 bg-purple-50 border border-purple-200 px-2 py-0.5 rounded-lg">
+              Mood: {selectedEmotion}
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              id="elevenlabs-emotion-select"
+              value={selectedEmotion}
+              onChange={(e) => setSelectedEmotion(e.target.value)}
+              className="px-3 py-2 bg-slate-50 border border-gray-200 rounded-xl text-xs font-bold text-gray-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-purple-600/30 focus:border-purple-600"
+            >
+              {PRESET_VOCAL_EMOTIONS.map((mood) => (
+                <option key={mood} value={mood}>{mood}</option>
+              ))}
+            </select>
+
+            <div className="flex flex-wrap gap-1.5">
+              {PRESET_VOCAL_EMOTIONS.map((mood) => (
+                <button
+                  key={mood}
+                  type="button"
+                  onClick={() => setSelectedEmotion(mood)}
+                  className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold border transition-all cursor-pointer ${
+                    selectedEmotion === mood
+                      ? 'bg-purple-600 text-white border-purple-600 shadow-xs'
+                      : 'bg-white hover:bg-purple-50 text-gray-700 border-gray-200 hover:border-purple-300'
+                  }`}
+                >
+                  {mood}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {/* STEP 4: Generate Button */}
         <div className="pt-2">
           <button
             type="button"

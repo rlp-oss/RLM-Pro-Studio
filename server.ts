@@ -3302,6 +3302,7 @@ async function startServer() {
       voiceName = 'Puck', 
       persona = 'Energetic Morning Radio DJ', 
       energyLevel = 'high',
+      emotion = 'Neutral',
       scriptType = 'intro',
       hostName = ''
     } = req.body;
@@ -3326,6 +3327,7 @@ async function startServer() {
     }
 
     try {
+      console.log(`[Neural Vocal] Synthesizing ${scriptType} (${selectedVoice}) | Energy: ${energyLevel} | Emotion: ${emotion}`);
       const ai = new PatchedGoogleGenAI({ apiKey: apiKey.trim() });
       const response = await ai.models.generateContent({
         model: 'gemini-3.1-flash-tts-preview',

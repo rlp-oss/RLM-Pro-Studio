@@ -672,11 +672,15 @@ export async function generateNeuralVocalPerformance(
   params: {
     lyrics: string;
     style?: string;
+    emotion?: string;
     voiceName?: 'Kore' | 'Puck' | 'Charon' | 'Fenrir' | 'Zephyr';
     isFullLength?: boolean;
   }
 ): Promise<{ rawPcmBase64: string; wavBase64: string; pcmBytes: Uint8Array } | null> {
   const voiceName = params.voiceName || 'Kore';
+  const emotionDirective = params.emotion && params.emotion !== 'Neutral'
+    ? `${params.emotion.toLowerCase()} emotional expression, matching dynamic phrasing and vocal inflection`
+    : 'rich soulful emotion, melodic phrasing, rhythmic cadence, and heartfelt warmth';
   const cleanLyrics = (params.lyrics || '')
     .replace(/\[\d+:\d+\]/g, '')
     .replace(/\[.*?\]/g, '')
@@ -689,7 +693,7 @@ export async function generateNeuralVocalPerformance(
   const sectionsToSing = params.isFullLength ? stanzas.slice(0, 6) : stanzas.slice(0, 3);
   const combinedLyrics = sectionsToSing.length > 0 ? sectionsToSing.join('\n\n') : cleanLyrics.substring(0, 800);
 
-  const vocalPrompt = `Sing or perform with rich soulful emotion, melodic phrasing, rhythmic cadence, and heartfelt warmth in the style of ${params.style || 'acoustic acoustic ballad'}:\n\n${combinedLyrics}`;
+  const vocalPrompt = `Sing or perform with ${emotionDirective} in the style of ${params.style || 'acoustic ballad'}:\n\n${combinedLyrics}`;
 
   try {
     const response = await retryWithBackoff(

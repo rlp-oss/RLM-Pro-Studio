@@ -85,7 +85,7 @@ const BandProfilesModal = React.lazy(() => import('./src/components/BandProfiles
 const PopoutDriveVideoVisualizer = React.lazy(() => import('./src/components/PopoutDriveVideoVisualizer').then(m => ({ default: m.PopoutDriveVideoVisualizer })));
 const MasterIndexModal = React.lazy(() => import('./src/components/MasterIndexModal').then(m => ({ default: m.MasterIndexModal })));
 import { CustomMusicModel } from './types';
-import { Guitar, Upload, Trash2, FileText, Shield, ExternalLink, HelpCircle, Music, Globe, Mail, Clock, Edit2, Check, X, Mic, Play, Pause, Square, AlertCircle, Info, RefreshCw, Activity, Scissors, Sliders, Download, Search, Sparkles, Image as ImageIcon, Pin, FolderPlus, Volume2, Share2, Radio, Disc, LifeBuoy, ShieldCheck, RotateCcw, Crown, Clapperboard, Cloud, Archive, Link2, Package, Monitor, Wrench, Menu, Zap, Users, Video, Film, Layers, Database } from 'lucide-react';
+import { Guitar, Upload, Trash2, FileText, Shield, ExternalLink, HelpCircle, Music, Globe, Mail, Clock, Edit2, Check, X, Mic, Play, Pause, Square, AlertCircle, Info, RefreshCw, Activity, Scissors, Sliders, Download, Search, Sparkles, Image as ImageIcon, Pin, FolderPlus, Volume2, Share2, Radio, Disc, LifeBuoy, ShieldCheck, RotateCcw, Crown, Clapperboard, Cloud, Archive, Link2, Package, Monitor, Wrench, Menu, Zap, Users, Video, Film, Layers, Database, Smile } from 'lucide-react';
 import JSZip from 'jszip';
 import { auth, googleProvider, signInWithPopup, safeSignInWithPopup, signOut, db, User, GoogleAuthProvider, checkIsQuotaExceeded as fbCheckQuota, markQuotaExceeded as fbMarkQuota, clearQuotaFlag, enableFirestoreNetwork } from './src/services/firebaseService';
 import { onAuthStateChanged } from 'firebase/auth';
@@ -1300,7 +1300,7 @@ const App: React.FC = () => {
   const [generationMode, setGenerationMode] = useState<StudioMode>(() => {
     try {
       const saved = localStorage.getItem('lyria_generationMode');
-      if (saved === 'batch' || saved === 'create' || saved === 'remix') {
+      if (saved === 'batch' || saved === 'create' || saved === 'remix' || saved === 'vocal-tester' || saved === 'distribution') {
         return saved as StudioMode;
       }
       return 'create';
@@ -1363,6 +1363,14 @@ const App: React.FC = () => {
       return '';
     }
   });
+  const [testerEmotion, setTesterEmotion] = useState<string>(() => {
+    try {
+      return localStorage.getItem('lyria_testerEmotion') || 'Neutral';
+    } catch {
+      return 'Neutral';
+    }
+  });
+  const [testerNotice, setTesterNotice] = useState<{ type: 'error' | 'success'; message: string } | null>(null);
 
   // Google Gemini Free Tier Quota & Renewal State
   const [freeTierInfo, setFreeTierInfo] = useState<FreeTierRenewalInfo>(() => getFreeTierRenewalInfo());
@@ -1689,6 +1697,7 @@ const App: React.FC = () => {
         localStorage.setItem('lyria_testerVoiceId', testerVoiceId);
         localStorage.setItem('lyria_testerBackingTrackId', testerBackingTrackId);
         localStorage.setItem('lyria_testerLyrics', testerLyrics);
+        localStorage.setItem('lyria_testerEmotion', testerEmotion);
         localStorage.setItem('lyria_instrumentsToAdd', instrumentsToAdd);
         localStorage.setItem('lyria_finisherGenre', finisherGenre);
         localStorage.setItem('lyria_finisherSubTab', finisherSubTab);
@@ -1729,7 +1738,7 @@ const App: React.FC = () => {
     return () => clearTimeout(timer);
   }, [
     prompt, isPromptManual, duration, generationMode, remixStyle, remixDirections, vocalSeparation, bpm, selectedVoiceId,
-    lyricsOption, customLyrics, lyricTheme, conceptStoryline, bulkLyricsInput, vocalSubTab, testerVoiceId, testerBackingTrackId, testerLyrics,
+    lyricsOption, customLyrics, lyricTheme, conceptStoryline, bulkLyricsInput, vocalSubTab, testerVoiceId, testerBackingTrackId, testerLyrics, testerEmotion,
     instrumentsToAdd, finisherGenre, finisherSubTab, stemMixSettings, finisherStems, masterPreset, masterTargetLufs,
     masterEqLow, masterEqMid, masterEqHigh, masterCompressorThreshold, masterCompressorRatio, masterStereoWidth, masterLimiterCeiling,
     rvcApiMode, rvcApiToken, rvcEndpointUrl, rvcModelUrl, rvcIndexUrl, rvcPitchShift, rvcIndexRate, rvcFilterRadius, rvcProtectVoiceless,
@@ -5224,13 +5233,9 @@ const App: React.FC = () => {
   };
 
   const handleGenerateTester = async () => {
+    setTesterNotice(null);
     if (!testerLyrics.trim()) {
-      alert("Please enter or paste the lyrics you want the voice model to sing!");
-      return;
-    }
-
-    if (testerVoiceId === 'default' && customVoices.length > 0) {
-      alert("Please select one of your trained custom singing models to test!");
+      setTesterNotice({ type: 'error', message: 'Please enter or paste the lyrics you want the vocal model to sing.' });
       return;
     }
 
@@ -5238,45 +5243,56 @@ const App: React.FC = () => {
     const projectedCost = 0.085;
     const currentTotalCost = getProjectsTotalCost(projects);
     if (!isUnlimitedUser && currentTotalCost + projectedCost > globalCostCap) {
-      alert(`Budget Cap Reached! Your current spending is $${currentTotalCost.toFixed(2)} / $${globalCostCap.toFixed(2)}. Adding this track ($${projectedCost.toFixed(3)}) would exceed your set cap. Please increase your cap in the Budget Control Center.`);
+      setTesterNotice({
+        type: 'error',
+        message: `Budget Cap Reached ($${currentTotalCost.toFixed(2)} / $${globalCostCap.toFixed(2)}). Increase your cap in the Budget Control Center.`
+      });
       return;
     }
 
     const selectedVoice = customVoices.find(v => v.id === testerVoiceId);
-    const selectedVoiceName = selectedVoice ? selectedVoice.name : "Default Lyria Vocalist";
+    const selectedVoiceName = selectedVoice ? selectedVoice.name : "Default RLM Vocalist";
 
     const backingTrack = activeProject?.results.find(r => r.id === testerBackingTrackId);
     const backingTrackName = backingTrack ? backingTrack.title : "None (Acapella Singing)";
+    const chosenEmotion = testerEmotion || 'Neutral';
 
     const newId = Math.random().toString(36).substring(7);
     const newResult: SongResult = {
       id: newId,
       status: 'pending',
-      logs: [`[${new Date().toLocaleTimeString()}] Queued in Vocal Tester & Synthesis pipeline.`],
+      logs: [
+        `[${new Date().toLocaleTimeString()}] Queued in Vocal Tester & Synthesis pipeline.`,
+        `[${new Date().toLocaleTimeString()}] Emotion preset applied: ${chosenEmotion}`
+      ],
       audioUrl: null,
       coverImageUrl: null,
-      title: `Vocal Test: ${selectedVoiceName} (${backingTrack ? backingTrackName : 'Acapella'})`,
+      title: `Vocal Test [${chosenEmotion}]: ${selectedVoiceName} (${backingTrack ? backingTrackName : 'Acapella'})`,
       lyrics: testerLyrics,
-      metadata: '',
+      metadata: `Voice: ${selectedVoiceName} | Emotion: ${chosenEmotion} | Backing: ${backingTrackName}`,
       fullPrompt: null,
       error: null,
       duration: 'Clip (30s)',
       timestamp: new Date(),
       isExpanded: true,
-      originalPrompt: `Vocal synthesis test using custom voice model "${selectedVoiceName}" on backing track "${backingTrackName}".`,
+      originalPrompt: `Vocal synthesis test using voice model "${selectedVoiceName}" with ${chosenEmotion} emotion on backing track "${backingTrackName}".`,
       originalDuration: 'Clip (30s)',
       originalLyricsOption: 'Custom',
       customLyrics: testerLyrics,
       testerDetails: {
         voiceId: testerVoiceId,
         lyricsToSing: testerLyrics,
-        backingTrackId: testerBackingTrackId
+        backingTrackId: testerBackingTrackId,
+        emotion: chosenEmotion
       }
     };
 
     setGen(prev => ({ results: [newResult, ...prev.results.map(r => ({ ...r, isExpanded: false }))] }));
     setTesterLyrics('');
-    alert(`Success! Your testing request has been queued in the generation pipeline. Scroll down to check real-time compilation progress.`);
+    setTesterNotice({
+      type: 'success',
+      message: `Queued "${newResult.title}" with ${chosenEmotion} emotional delivery. Check real-time progress in the queue below.`
+    });
   };
 
   const handleRvcConvert = async () => {
@@ -5724,13 +5740,14 @@ const App: React.FC = () => {
       if (item.testerDetails) {
       // It is a Voice Model Tester/TTV synthesis item!
       const tester = item.testerDetails;
+      const targetEmotion = tester.emotion || 'Neutral';
       addLog(id, "Vocal Synthesis Lab: Initiating custom voice modeling...");
       
       const matchedVoice = customVoices.find(v => v.id === tester.voiceId);
       const va = matchedVoice?.analysis;
-      const voiceName = matchedVoice ? matchedVoice.name : "Default Lyria Vocalist";
+      const voiceName = matchedVoice ? matchedVoice.name : "Default RLM Vocalist";
       
-      addLog(id, `Voice model selected: "${voiceName}"`);
+      addLog(id, `Voice model selected: "${voiceName}" • Emotion: ${targetEmotion}`);
       if (va) {
         addLog(id, `Acoustic profiles: Register: ${va.register} • Timbre: ${va.timbre} • Stability: ${va.pitchStability}`);
       }
@@ -5773,7 +5790,7 @@ const App: React.FC = () => {
       try {
         const ai = new GoogleGenAI({ apiKey: getApiKey() });
         const modelId = CONFIG.MODEL_ID_SHORT || "lyria-3-clip-preview"; // Or any short/high-speed audio model
-        addLog(id, "Waking the vocal cloning synthesis node...");
+        addLog(id, `Waking vocal cloning synthesis node with ${targetEmotion} emotional modulation...`);
 
         let voiceDirective = '';
         if (matchedVoice && va) {
@@ -5791,9 +5808,14 @@ Ensure the synthesized vocals perfectly match this acoustic footprint.
 `;
         }
 
+        const emotionDirective = `EMOTIONAL DELIVERY & EXPRESSION (${targetEmotion}):
+Deliver the entire vocal performance with unmistakable "${targetEmotion}" emotion — shape breath control, vibrato, dynamic intensity, attack, and tonal warmth to convincingly express a ${targetEmotion.toLowerCase()} mood throughout every phrase.`;
+
         const promptText = `You are a high-end vocal synthesis engine and AI singing producer.
-The user wants to use their trained custom vocal model "${voiceName}" to sing these exact lyrics:
+The user wants to use their trained custom vocal model "${voiceName}" to sing these exact lyrics with a "${targetEmotion}" emotional mood:
 "${tester.lyricsToSing}"
+
+${emotionDirective}
 
 ${hasBackingTrack ? `I have uploaded the background music/instrumental track as an audio part. You MUST listen to this background music, identify its tempo, rhythm, pitch, key, chord progression, and bars, and synthesize the custom voice "${voiceName}" singing the lyrics in perfect synchrony with this backing track. The vocal must blend beautifully into the arrangement. Do NOT generate a separate vocal track; output the completed blend.` : `No background music was provided. Synthesize a clean, dry, beautiful standalone acapella singing vocal of the custom voice "${voiceName}" singing these lyrics.`}
 
@@ -5902,9 +5924,9 @@ CRITICAL: Return both the generated audio and the exact synchronized lyrics with
           addLog(id, "✓ Vocal synthesis finalized. Cloned vocals are beautifully integrated!");
 
           const { lyrics } = parseModelOutput(textAccumulator);
-          const displayPrompt = `Vocal Synthesis test of ${voiceName} on lyrics: ${tester.lyricsToSing.substring(0, 50)}`;
+          const displayPrompt = `Vocal Synthesis test [${targetEmotion}] of ${voiceName} on lyrics: ${tester.lyricsToSing.substring(0, 50)}`;
           handleGenerateSongTitle(id, displayPrompt, lyrics).then(t => {
-            const finalTitle = `Vocal Test: ${t}`;
+            const finalTitle = `Vocal Test [${targetEmotion}]: ${t}`;
             updateResult(id, r => ({ ...r, title: finalTitle }));
             handleGenerateCoverArt(id, displayPrompt, lyrics, finalTitle).catch(() => {});
           }).catch(() => {});
@@ -8241,6 +8263,195 @@ Provide:
                         <span className="text-base">Generate AI Remix</span>
                       </>
                     )}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {generationMode === 'vocal-tester' && (
+              <div className="space-y-5 animate-in fade-in duration-300" id="vocal-tester-studio">
+                <div className="p-5 sm:p-6 rounded-3xl bg-gradient-to-br from-slate-900 via-slate-900 to-amber-950/30 border border-slate-800 text-slate-100 space-y-5 shadow-xl">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-800">
+                    <div className="flex items-center gap-3">
+                      <div className="w-11 h-11 rounded-2xl bg-gradient-to-tr from-amber-500 to-orange-500 flex items-center justify-center text-white shadow-lg shadow-amber-500/20 shrink-0">
+                        <Mic className="w-5 h-5" />
+                      </div>
+                      <div>
+                        <h3 className="text-base font-black tracking-tight text-white flex items-center gap-2">
+                          <span>Vocal Tester Studio</span>
+                          <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                            Emotion-Aware Synthesis
+                          </span>
+                        </h3>
+                        <p className="text-xs text-slate-400 mt-0.5">
+                          Audition vocal models on custom lyrics and backing instrumentals with expressive emotional direction.
+                        </p>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => setIsPersonalModelModalOpen(true)}
+                      className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-amber-300 border border-amber-500/30 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer self-start sm:self-auto"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      <span>Open Vocal & Neural Lab</span>
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {/* Voice Model Selector */}
+                    <div className="space-y-1.5">
+                      <label htmlFor="vocal-tester-voice-select" className="text-[11px] font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
+                        <Mic className="w-3.5 h-3.5 text-amber-400" />
+                        <span>Vocal Model</span>
+                      </label>
+                      <select
+                        id="vocal-tester-voice-select"
+                        value={testerVoiceId}
+                        onChange={(e) => setTesterVoiceId(e.target.value)}
+                        className="w-full px-3.5 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-xs font-semibold text-white focus:outline-none focus:border-amber-500"
+                      >
+                        <option value="default">Default RLM Studio Vocalist (Neural Adaptive)</option>
+                        {customVoices.map((v) => (
+                          <option key={v.id} value={v.id}>
+                            {v.name}{v.analysis?.register ? ` (${v.analysis.register})` : ''}
+                          </option>
+                        ))}
+                      </select>
+                      <p className="text-[11px] text-slate-400">
+                        {customVoices.length > 0
+                          ? `${customVoices.length} trained custom voice model(s) loaded.`
+                          : 'Train a custom voice in the Vocal & Neural Lab or test with the Default RLM Vocalist.'}
+                      </p>
+                    </div>
+
+                    {/* Backing Instrumental Selector */}
+                    <div className="space-y-1.5">
+                      <label htmlFor="vocal-tester-backing-select" className="text-[11px] font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
+                        <Music className="w-3.5 h-3.5 text-amber-400" />
+                        <span>Backing Track (Optional)</span>
+                      </label>
+                      <select
+                        id="vocal-tester-backing-select"
+                        value={testerBackingTrackId}
+                        onChange={(e) => setTesterBackingTrackId(e.target.value)}
+                        className="w-full px-3.5 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-xs font-semibold text-white focus:outline-none focus:border-amber-500"
+                      >
+                        <option value="none">None (Standalone Acapella Singing)</option>
+                        {(activeProject?.results || []).filter(r => r.status === 'completed' && r.audioUrl).map((track) => (
+                          <option key={track.id} value={track.id}>
+                            {track.title} ({track.duration})
+                          </option>
+                        ))}
+                      </select>
+                      <p className="text-[11px] text-slate-400">
+                        Sync vocal timing cleanly over any completed instrumental or synthesize dry acapella.
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Emotion Selector */}
+                  <div className="space-y-2 p-4 rounded-2xl bg-slate-950/70 border border-slate-800">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <label htmlFor="vocal-tester-emotion-select" className="text-[11px] font-bold uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
+                        <Smile className="w-4 h-4 text-amber-400" />
+                        <span>Vocal Emotion & Performance Mood</span>
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <span className="text-[11px] text-slate-400">Active Emotion:</span>
+                        <span className="text-[11px] font-black px-2.5 py-0.5 rounded-lg bg-amber-500/20 text-amber-300 border border-amber-500/40">
+                          {testerEmotion}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-center pt-1">
+                      <select
+                        id="vocal-tester-emotion-select"
+                        value={testerEmotion}
+                        onChange={(e) => setTesterEmotion(e.target.value)}
+                        className="px-3.5 py-2.5 bg-slate-900 border border-slate-700 rounded-xl text-xs font-bold text-white focus:outline-none focus:border-amber-500"
+                      >
+                        <option value="Neutral">Neutral (Balanced Studio Delivery)</option>
+                        <option value="Happy">Happy (Bright, Joyful & Uplifting)</option>
+                        <option value="Sad">Sad (Heartfelt, Tender & Sorrowful)</option>
+                        <option value="Energetic">Energetic (High-Voltage, Punchy & Dynamic)</option>
+                        <option value="Passionate">Passionate (Soulful, Dramatic & Soaring)</option>
+                        <option value="Melancholic">Melancholic (Reflective, Poetic & Intimate)</option>
+                        <option value="Calm">Calm (Warm, Gentle & Relaxed)</option>
+                        <option value="Aggressive">Aggressive (Gritty, Raw & Intense)</option>
+                      </select>
+
+                      <div className="sm:col-span-2 flex flex-wrap gap-1.5">
+                        {(['Neutral', 'Happy', 'Sad', 'Energetic', 'Passionate', 'Melancholic', 'Calm', 'Aggressive'] as const).map((mood) => (
+                          <button
+                            key={mood}
+                            type="button"
+                            onClick={() => setTesterEmotion(mood)}
+                            className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+                              testerEmotion === mood
+                                ? 'bg-amber-500 text-slate-950 border-amber-400 shadow-md shadow-amber-500/20'
+                                : 'bg-slate-900 text-slate-300 border-slate-700 hover:border-amber-500/50 hover:text-white'
+                            }`}
+                          >
+                            {mood}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Lyrics Input */}
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <label htmlFor="vocal-tester-lyrics-input" className="text-[11px] font-bold uppercase tracking-wider text-slate-300">
+                        Test Lyrics to Sing
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => setTesterLyrics("Golden sunlight breaks across the avenue,\nEvery melody feels brand new with you.\nTurn the rhythm up until the morning glows,\nSinging every heartbeat only music knows.")}
+                        className="text-[11px] font-bold text-amber-400 hover:text-amber-300 cursor-pointer"
+                      >
+                        Insert Sample Verse
+                      </button>
+                    </div>
+                    <textarea
+                      id="vocal-tester-lyrics-input"
+                      rows={4}
+                      value={testerLyrics}
+                      onChange={(e) => setTesterLyrics(e.target.value)}
+                      placeholder="Paste or type the verse/chorus lyrics for your vocal model to sing..."
+                      className="w-full p-3.5 bg-slate-950 border border-slate-700 rounded-2xl text-xs text-white placeholder-slate-500 focus:outline-none focus:border-amber-500 leading-relaxed"
+                    />
+                  </div>
+
+                  {testerNotice && (
+                    <div className={`p-3.5 rounded-2xl border text-xs font-medium flex items-center justify-between gap-3 ${
+                      testerNotice.type === 'error'
+                        ? 'bg-rose-950/60 border-rose-500/50 text-rose-200'
+                        : 'bg-emerald-950/60 border-emerald-500/50 text-emerald-200'
+                    }`}>
+                      <span>{testerNotice.message}</span>
+                      <button
+                        type="button"
+                        onClick={() => setTesterNotice(null)}
+                        className="p-1 rounded-lg hover:bg-white/10 text-current shrink-0 cursor-pointer"
+                        aria-label="Dismiss vocal tester notice"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    id="vocal-tester-generate-btn"
+                    onClick={handleGenerateTester}
+                    className="w-full py-3.5 px-6 bg-gradient-to-r from-amber-500 via-orange-500 to-rose-500 hover:from-amber-400 hover:to-rose-400 text-slate-950 font-black text-sm uppercase tracking-wider rounded-2xl shadow-lg shadow-amber-500/20 transition-all flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <Sparkles className="w-4 h-4" />
+                    <span>Synthesize Vocal Test ({testerEmotion})</span>
                   </button>
                 </div>
               </div>

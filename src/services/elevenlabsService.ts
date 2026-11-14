@@ -133,10 +133,18 @@ export async function synthesizeElevenLabsSpeech(
   voiceId: string, 
   text: string,
   modelId: string = 'free_neural_v1',
-  settings?: ElevenLabsVoiceSettings
+  settings?: ElevenLabsVoiceSettings,
+  emotion: string = 'Neutral'
 ): Promise<string> {
   const matchedVoice = PRESET_ELEVENLABS_VOICES.find(v => v.voice_id === voiceId) || MATILDA_VOICE_PRESET;
   const neuralVoice = matchedVoice.neuralGeminiVoice || 'Kore';
+  const highEnergyMoods = ['Energetic', 'Happy', 'Passionate', 'Aggressive'];
+  const calmMoods = ['Sad', 'Melancholic', 'Calm'];
+  const energyLevel = highEnergyMoods.includes(emotion)
+    ? 'high'
+    : calmMoods.includes(emotion)
+      ? 'low'
+      : 'medium';
 
   try {
     const res = await fetch('/api/dj/synthesize-neural', {
@@ -147,7 +155,8 @@ export async function synthesizeElevenLabsSpeech(
         voiceName: neuralVoice,
         persona: matchedVoice.description || matchedVoice.name,
         hostName: matchedVoice.name,
-        energyLevel: 'high',
+        energyLevel,
+        emotion,
         scriptType: 'vocal_lead'
       })
     });
@@ -169,8 +178,17 @@ export async function synthesizeElevenLabsSpeech(
         utterance.lang = 'en-US'; // Strictly force American English
 
         const tuning = getVoiceAcousticTuning(matchedVoice.voice_id, matchedVoice.name);
-        utterance.pitch = tuning.pitch;
-        utterance.rate = tuning.rate;
+        let pitchOffset = 0;
+        let rateOffset = 0;
+        if (emotion === 'Happy') { pitchOffset = 0.08; rateOffset = 0.05; }
+        else if (emotion === 'Energetic') { pitchOffset = 0.1; rateOffset = 0.12; }
+        else if (emotion === 'Sad' || emotion === 'Melancholic') { pitchOffset = -0.1; rateOffset = -0.12; }
+        else if (emotion === 'Calm') { pitchOffset = -0.04; rateOffset = -0.08; }
+        else if (emotion === 'Aggressive') { pitchOffset = -0.08; rateOffset = 0.08; }
+        else if (emotion === 'Passionate') { pitchOffset = 0.05; rateOffset = 0.02; }
+
+        utterance.pitch = Math.max(0.5, Math.min(1.6, tuning.pitch + pitchOffset));
+        utterance.rate = Math.max(0.7, Math.min(1.35, tuning.rate + rateOffset));
         utterance.volume = tuning.volume;
         
         const voicesList = window.speechSynthesis.getVoices();
