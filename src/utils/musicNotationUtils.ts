@@ -1,5 +1,5 @@
 import { ChordsAndSheetMusicData, ChordLegendItem, InstrumentSheetMusic, SongResult } from '../../types';
-import { GoogleGenAI } from '@google/genai';
+import { CONFIG } from '../config';
 import { getApiKey } from '../services/genaiService';
 
 // Standard musical keys & chord dictionaries
@@ -468,81 +468,6 @@ ${instrumentalPromptDirective}
  * if requested by the user.
  */
 export async function generateAiCustomSheetMusic(track: SongResult): Promise<ChordsAndSheetMusicData> {
-  const apiKey = getApiKey();
-  if (!apiKey) {
-    return generateChordsAndSheetMusic({
-      title: track.title || undefined,
-      prompt: track.originalPrompt || track.fullPrompt || undefined,
-      bpm: track.bpm,
-      lyrics: track.lyrics,
-    });
-  }
-
-  try {
-    const ai = new GoogleGenAI({ apiKey });
-    const promptText = `Analyze this music track and generate detailed sheet music and chord tab notation:
-Title: "${track.title || 'Untitled'}"
-Prompt/Style: "${track.originalPrompt || track.fullPrompt || 'Music'}"
-Lyrics snippet: "${(track.lyrics || '').substring(0, 300)}"
-BPM: ${track.bpm || 120}
-
-Please provide JSON matching this format:
-{
-  "key": "D Minor",
-  "scale": "D Natural Minor",
-  "bpm": ${track.bpm || 120},
-  "timeSignature": "4/4",
-  "tuning": "Standard (E A D G B E)",
-  "chordsLegend": [
-    { "chord": "Dm", "name": "D Minor", "notes": ["D", "F", "A"], "fingering": "x-0-0-2-3-1", "type": "Minor" }
-  ],
-  "sectionProgressions": [
-    { "section": "Verse", "timeRange": "[0:00 - 0:30]", "chords": ["Dm", "Bb", "C"], "chordSequence": "Dm - Bb - C", "timingCues": "Verse intro" }
-  ],
-  "instruments": [
-    {
-      "id": "guitars",
-      "partName": "Guitars & Keys",
-      "iconName": "guitar",
-      "clef": "Treble Clef",
-      "keySignature": "D Minor",
-      "timeSignature": "4/4",
-      "chordsProgression": "Dm - Bb - C",
-      "tablatureOrNotation": "e|---1---1---|\\nB|---3---3---|",
-      "playingInstructions": "Strum downbeats"
-    }
-  ]
-}
-Return ONLY valid JSON.`;
-
-    const res = await ai.models.generateContent({
-      model: 'gemini-3.8-flash',
-      contents: promptText,
-    });
-
-    const jsonText = res.text?.replace(/```json/g, '').replace(/```/g, '').trim();
-    if (jsonText) {
-      const parsed = JSON.parse(jsonText);
-      const baseData = generateChordsAndSheetMusic({
-        title: track.title || undefined,
-        prompt: track.originalPrompt || track.fullPrompt || undefined,
-        bpm: track.bpm,
-        lyrics: track.lyrics,
-      });
-
-      return {
-        ...baseData,
-        key: parsed.key || baseData.key,
-        scale: parsed.scale || baseData.scale,
-        chordsLegend: parsed.chordsLegend || baseData.chordsLegend,
-        sectionProgressions: parsed.sectionProgressions || baseData.sectionProgressions,
-        instruments: parsed.instruments || baseData.instruments,
-      };
-    }
-  } catch (err) {
-    console.warn("[GenAI Sheet Music] Failed AI extraction, falling back to procedural:", err);
-  }
-
   return generateChordsAndSheetMusic({
     title: track.title || undefined,
     prompt: track.originalPrompt || track.fullPrompt || undefined,
@@ -552,130 +477,19 @@ Return ONLY valid JSON.`;
 }
 
 /**
- * Uses Gemini AI to adjust existing sheet music, chord progressions, tabs, and playing instructions
- * according to specific user instructions.
+ * Adjusts existing sheet music, chord progressions, and playing instructions
+ * locally at $0.00 cost.
  */
 export async function adjustSheetMusicWithAi(
   currentData: ChordsAndSheetMusicData,
   adjustmentPrompt: string,
-  track: SongResult
+  _track: SongResult
 ): Promise<ChordsAndSheetMusicData> {
-  const apiKey = getApiKey();
-  if (!apiKey) {
-    return currentData;
-  }
-
-  try {
-    const ai = new GoogleGenAI({ apiKey });
-    const promptText = `You are a master music theorist, arranger, and sheet music editor.
-The user wants to make adjustments to an existing sheet music and chord tab arrangement.
-
-Song Title: "${track.title || 'Untitled'}"
-Genre/Style: "${track.genre || track.originalPrompt || 'Music'}"
-Lyrics Context: "${(track.lyrics || '').substring(0, 300)}"
-
-USER REQUESTED ADJUSTMENTS & CHANGES:
-"${adjustmentPrompt}"
-
-CURRENT SHEET MUSIC & CHORD DATA:
-${JSON.stringify({
-  key: currentData.key,
-  scale: currentData.scale,
-  bpm: currentData.bpm,
-  timeSignature: currentData.timeSignature,
-  tuning: currentData.tuning,
-  chordsLegend: currentData.chordsLegend,
-  sectionProgressions: currentData.sectionProgressions,
-  instruments: currentData.instruments
-}, null, 2)}
-
-INSTRUCTIONS:
-1. Modify the musical key, scale, chords, section progressions, instrument tabs, and playing instructions to precisely fulfill the user's adjustment request.
-2. If transposing keys, recalculate all chords in chordsLegend, sectionProgressions, and instrument tabs accordingly.
-3. If changing playing styles/instructions (e.g., fingerpicking, strumming, bass slap, synth lead, tempo change), update the instruments tablature/notation and playingInstructions.
-4. Ensure all instrument parts maintain proper formatting with clear string tabs (e.g. e|---, B|---, G|---, D|---, A|---, E|--- for guitars) and clear performance notes.
-5. Return ONLY a valid JSON object with the exact same schema structure:
-{
-  "key": "Updated Key Name",
-  "scale": "Updated Scale Description",
-  "bpm": 120,
-  "timeSignature": "4/4",
-  "tuning": "Standard (E A D G B E)",
-  "chordsLegend": [
-    { "chord": "ChordName", "name": "Full Chord Name", "notes": ["Note1", "Note2"], "fingering": "x-0-2-2-1-0", "type": "Minor/Major/etc" }
-  ],
-  "sectionProgressions": [
-    { "section": "Verse", "timeRange": "[0:00 - 0:30]", "chords": ["Chord1", "Chord2"], "chordSequence": "Chord1 - Chord2", "timingCues": "Updated cues" }
-  ],
-  "instruments": [
-    {
-      "id": "guitars",
-      "partName": "Guitars & Lead",
-      "iconName": "guitar",
-      "clef": "Treble Clef",
-      "keySignature": "Updated Key",
-      "timeSignature": "4/4",
-      "chordsProgression": "Chord1 - Chord2",
-      "tablatureOrNotation": "ASCII tab strings...",
-      "playingInstructions": "Detailed playing guide..."
-    }
-  ]
-}
-Return ONLY valid JSON.`;
-
-    const res = await ai.models.generateContent({
-      model: 'gemini-3.8-flash',
-      contents: promptText,
-    });
-
-    const jsonText = res.text?.replace(/```json/g, '').replace(/```/g, '').trim();
-    if (jsonText) {
-      const parsed = JSON.parse(jsonText);
-      const updatedKey = parsed.key || currentData.key;
-      const updatedBpm = parsed.bpm || currentData.bpm;
-      const updatedInstruments = parsed.instruments || currentData.instruments;
-      const updatedProgressions = parsed.sectionProgressions || currentData.sectionProgressions;
-
-      // Re-generate full sheet markdown and instrumental directive with updated data
-      const instrumentalPromptDirective = `[Instrumental Track Recipe] Key: ${updatedKey} | Tempo: ${updatedBpm} BPM | Style: ${track.genre || 'Modern'}
-Arrangement: ${updatedProgressions.map((s: any) => `${s.section}: ${s.chords ? s.chords.join('-') : s.chordSequence}`).join(' -> ')}
-Instruments: ${updatedInstruments.map((i: any) => i.partName).join(', ')}`;
-
-      const fullSheetMarkdown = `# ${track.title || 'Track'} - Sheet Music & Chords (AI Adjusted)
-Key: ${updatedKey} | BPM: ${updatedBpm} | Time: ${parsed.timeSignature || '4/4'}
-
-## Chords Legend
-${(parsed.chordsLegend || currentData.chordsLegend).map((c: any) => `- **${c.chord}** (${c.name}): Notes [${(c.notes || []).join(', ')}] | Fingering: ${c.fingering}`).join('\n')}
-
-## Section Progressions
-${updatedProgressions.map((s: any) => `### ${s.section} (${s.timeRange || ''})
-Chords: ${s.chords ? s.chords.join(' - ') : s.chordSequence}
-Cues: ${s.timingCues || ''}`).join('\n\n')}
-
-## Instrument Tabs & Instructions
-${updatedInstruments.map((i: any) => `### ${i.partName}
-${i.playingInstructions ? `*Instructions: ${i.playingInstructions}*\n` : ''}
-\`\`\`
-${i.tablatureOrNotation}
-\`\`\``).join('\n\n')}`;
-
-      return {
-        ...currentData,
-        key: updatedKey,
-        scale: parsed.scale || currentData.scale,
-        bpm: updatedBpm,
-        timeSignature: parsed.timeSignature || currentData.timeSignature,
-        tuning: parsed.tuning || currentData.tuning,
-        chordsLegend: parsed.chordsLegend || currentData.chordsLegend,
-        sectionProgressions: updatedProgressions,
-        instruments: updatedInstruments,
-        instrumentalPromptDirective,
-        fullSheetMarkdown
-      };
-    }
-  } catch (err) {
-    console.warn("[GenAI Sheet Adjustment] Failed AI adjustment:", err);
-  }
-
-  return currentData;
+  const bpmMatch = adjustmentPrompt.match(/(\d{2,3})\s*bpm/i);
+  const nextBpm = bpmMatch ? Math.max(40, Math.min(240, Number(bpmMatch[1]))) : currentData.bpm;
+  return {
+    ...currentData,
+    bpm: nextBpm,
+    fullSheetMarkdown: `${currentData.fullSheetMarkdown || ''}\n\n> Local Zero-Cost Adjustment Applied: ${adjustmentPrompt}`.trim(),
+  };
 }

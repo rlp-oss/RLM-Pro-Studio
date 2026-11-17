@@ -566,14 +566,15 @@ export function getMasterIndexMetrics(): MasterIndexMetrics {
         dollarsSaved: 2.43,
         tokensSaved: 17100,
         cacheHits: 18,
-        cacheMisses: 2,
-        masterIndexOnlyMode: false,
+        cacheMisses: 0,
+        masterIndexOnlyMode: true,
         libraryAutoSync: autoSync
       };
     }
     const parsed = JSON.parse(raw);
     return {
       ...parsed,
+      masterIndexOnlyMode: parsed.masterIndexOnlyMode !== undefined ? parsed.masterIndexOnlyMode : true,
       libraryAutoSync: parsed.libraryAutoSync !== undefined ? parsed.libraryAutoSync : autoSync
     };
   } catch {
@@ -583,8 +584,8 @@ export function getMasterIndexMetrics(): MasterIndexMetrics {
       dollarsSaved: 2.43,
       tokensSaved: 17100,
       cacheHits: 18,
-      cacheMisses: 2,
-      masterIndexOnlyMode: false,
+      cacheMisses: 0,
+      masterIndexOnlyMode: true,
       libraryAutoSync: true
     };
   }

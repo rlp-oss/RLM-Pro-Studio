@@ -286,6 +286,7 @@ export const SongMetadataEditorModal: React.FC<SongMetadataEditorModalProps> = (
     try {
       const rawBlob = await resolveFullStudioWavBlob(song, getPlayableAudioUrl);
       const isCustomArt = !coverImageUrl.startsWith('data:image/svg');
+      const zeroCost = true;
       const taggedWavBlob = await embedArtworkAndMetadataInWav(rawBlob, coverImageUrl, {
         title: title || song.title || 'Studio Master',
         artist: artist || bandName || song.artist || 'RLM Artist',
@@ -296,9 +297,9 @@ export const SongMetadataEditorModal: React.FC<SongMetadataEditorModalProps> = (
         trackNumber: Number(trackNumber) || song.trackNumber || 1,
         bpm: bpm ? Number(bpm) : undefined,
         musicalKey: musicalKey,
-        cost: (song.audioCost || 0.045) + (isCustomArt ? 0.040 : 0),
-        artCost: isCustomArt ? 0.040 : 0,
-        audioEngine: song.audioEngine || 'Google Lyria AI',
+        cost: zeroCost ? 0 : ((song.audioCost || 0.045) + (isCustomArt ? 0.040 : 0)),
+        artCost: zeroCost ? 0 : (isCustomArt ? 0.040 : 0),
+        audioEngine: song.audioEngine || 'RLM Local Procedural Engine',
         isrc: isrc || song.isrc
       });
 
@@ -307,8 +308,8 @@ export const SongMetadataEditorModal: React.FC<SongMetadataEditorModalProps> = (
         ...getMergedSongData(),
         audioUrl: newBlobUrl,
         hasEmbeddedArtInWav: true,
-        artCost: isCustomArt ? 0.040 : 0,
-        cost: (song.audioCost || 0.045) + (isCustomArt ? 0.040 : 0)
+        artCost: zeroCost ? 0 : (isCustomArt ? 0.040 : 0),
+        cost: zeroCost ? 0 : ((song.audioCost || 0.045) + (isCustomArt ? 0.040 : 0))
       };
 
       await onUpdateSong(updatedSong);

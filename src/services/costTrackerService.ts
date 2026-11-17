@@ -6,12 +6,13 @@
  */
 
 import { SongResult } from '../../types';
+import { CONFIG } from '../config';
 import { embedArtworkAndMetadataInWav } from '../utils/wavArtworkEmbedder';
 
-export const AUDIO_GENERATION_COST_PRO = 0.135; // $0.135 per 3-min master track
-export const AUDIO_GENERATION_COST_CLIP = 0.045; // $0.045 per 30s clip
-export const AUDIO_GENERATION_COST = 0.135; // default benchmark
-export const ALBUM_ART_GENERATION_COST = 0.020; // $0.020 per high-res cover art generation
+export const AUDIO_GENERATION_COST_PRO = 0.00; // $0.00 Zero-Cost Procedural Engine
+export const AUDIO_GENERATION_COST_CLIP = 0.00; // $0.00 Zero-Cost Procedural Engine
+export const AUDIO_GENERATION_COST = 0.00; // $0.00 Zero-Cost Procedural Engine
+export const ALBUM_ART_GENERATION_COST = 0.00; // $0.00 Procedural SVG cover art
 
 export const MAX_SPEND_CAP = 20.00; // $20.00 Maximum spend cap
 export const MIN_SPEND_CAP = 0.00; // $0.00 = Free generations only
@@ -45,23 +46,26 @@ const COST_SETTINGS_KEY = 'rlm_cost_settings_v2';
 const SPEND_HISTORY_KEY = 'rlm_spend_history_v2';
 
 export const DEFAULT_COST_SETTINGS: CostSettings = {
-  spendCap: 20.00,
-  artCostCap: 5.00,
+  spendCap: 0.00,
+  artCostCap: 0.00,
   isArtCapSyncedWithWav: true,
-  includeAlbumArtCost: true,
-  isFreeGenerationsOnly: false,
-  audioCostPro: AUDIO_GENERATION_COST_PRO,
-  audioCostClip: AUDIO_GENERATION_COST_CLIP,
-  albumArtCost: ALBUM_ART_GENERATION_COST
+  includeAlbumArtCost: false,
+  isFreeGenerationsOnly: true,
+  audioCostPro: 0.00,
+  audioCostClip: 0.00,
+  albumArtCost: 0.00
 };
 
 export function getCostSettings(): CostSettings {
+  if (CONFIG.ZERO_COST_MODE) {
+    return DEFAULT_COST_SETTINGS;
+  }
   try {
     const raw = localStorage.getItem(COST_SETTINGS_KEY);
     if (!raw) return DEFAULT_COST_SETTINGS;
     const parsed = JSON.parse(raw);
-    const spendCap = Math.max(MIN_SPEND_CAP, Math.min(MAX_SPEND_CAP, Number(parsed.spendCap) ?? 20.00));
-    const artCostCap = Math.max(MIN_SPEND_CAP, Math.min(MAX_SPEND_CAP, Number(parsed.artCostCap) ?? 5.00));
+    const spendCap = Math.max(MIN_SPEND_CAP, Math.min(MAX_SPEND_CAP, Number(parsed.spendCap) || 0.00));
+    const artCostCap = Math.max(MIN_SPEND_CAP, Math.min(MAX_SPEND_CAP, Number(parsed.artCostCap) || 0.00));
     return {
       ...DEFAULT_COST_SETTINGS,
       ...parsed,
@@ -75,6 +79,12 @@ export function getCostSettings(): CostSettings {
 }
 
 export function saveCostSettings(settings: Partial<CostSettings>): CostSettings {
+  if (CONFIG.ZERO_COST_MODE) {
+    try {
+      localStorage.setItem(COST_SETTINGS_KEY, JSON.stringify(DEFAULT_COST_SETTINGS));
+    } catch {}
+    return DEFAULT_COST_SETTINGS;
+  }
   const current = getCostSettings();
   const updated: CostSettings = {
     ...current,

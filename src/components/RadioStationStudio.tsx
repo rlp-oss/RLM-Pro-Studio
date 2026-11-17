@@ -58,7 +58,8 @@ import {
   Calendar
 } from 'lucide-react';
 import { BroadcastSchedule } from './BroadcastSchedule';
-import { GoogleGenAI } from '@google/genai';
+import type { GoogleGenAI } from '@google/genai';
+import { CONFIG } from '../config';
 import { SongResult } from '../../types';
 import { PRESET_ELEVENLABS_VOICES, ElevenLabsVoice, synthesizeElevenLabsSpeech } from '../services/elevenlabsService';
 import { selectBestEnglishVoice, getVoiceAcousticTuning } from '../services/voiceSynthesisHelper';
@@ -850,9 +851,9 @@ export const RadioStationStudio: React.FC<RadioStationStudioProps> = ({
         return;
       }
 
-      // 2. Synthesize Audio via Free Gemini Neural TTS or Local Web Speech (Zero-Cost Mode)
+      // 2. Synthesize Audio via Free Local Web Speech (Zero-Cost Mode)
       let synthesizedAudioUrl: string | null = null;
-      if (voiceEngine === 'gemini_neural') {
+      if (!CONFIG.ZERO_COST_MODE && voiceEngine === 'gemini_neural') {
         try {
           const neuralVoice = selectedVoiceModel.neuralGeminiVoice || 'Puck';
           const resp = await fetch('/api/dj/synthesize-neural', {
@@ -951,8 +952,8 @@ export const RadioStationStudio: React.FC<RadioStationStudioProps> = ({
 
         let synthesizedAudioUrl: string | null = null;
 
-        // Primary Attempt: Free Neural Engine or Free Local Browser Speech
-        if (voiceEngine === 'gemini_neural') {
+        // Primary Attempt: Free Local Browser Speech in Zero-Cost Mode
+        if (!CONFIG.ZERO_COST_MODE && voiceEngine === 'gemini_neural') {
           try {
             const neuralVoice = selectedVoiceModel.neuralGeminiVoice || 'Puck';
             const resp = await fetch('/api/dj/synthesize-neural', {
@@ -1093,7 +1094,7 @@ export const RadioStationStudio: React.FC<RadioStationStudioProps> = ({
     const shortName = voice.name.split(' ')[0];
     const auditionText = `This is ${shortName}, broadcasting live on ${stationName}. You are listening in crystal-clear English.`;
 
-    if (voiceEngine === 'gemini_neural') {
+    if (!CONFIG.ZERO_COST_MODE && voiceEngine === 'gemini_neural') {
       try {
         const resp = await fetch('/api/dj/synthesize-neural', {
           method: 'POST',

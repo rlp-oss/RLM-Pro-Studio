@@ -127,6 +127,7 @@ export async function fetchElevenLabsVoices(): Promise<ElevenLabsVoice[]> {
   return PRESET_ELEVENLABS_VOICES;
 }
 
+import { CONFIG } from '../config';
 import { selectBestEnglishVoice, getVoiceAcousticTuning } from './voiceSynthesisHelper';
 
 export async function synthesizeElevenLabsSpeech(
@@ -146,27 +147,29 @@ export async function synthesizeElevenLabsSpeech(
       ? 'low'
       : 'medium';
 
-  try {
-    const res = await fetch('/api/dj/synthesize-neural', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        text,
-        voiceName: neuralVoice,
-        persona: matchedVoice.description || matchedVoice.name,
-        hostName: matchedVoice.name,
-        energyLevel,
-        emotion,
-        scriptType: 'vocal_lead'
-      })
-    });
+  if (!CONFIG.ZERO_COST_MODE) {
+    try {
+      const res = await fetch('/api/dj/synthesize-neural', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text,
+          voiceName: neuralVoice,
+          persona: matchedVoice.description || matchedVoice.name,
+          hostName: matchedVoice.name,
+          energyLevel,
+          emotion,
+          scriptType: 'vocal_lead'
+        })
+      });
 
-    if (res.ok) {
-      const blob = await res.blob();
-      return URL.createObjectURL(blob);
+      if (res.ok) {
+        const blob = await res.blob();
+        return URL.createObjectURL(blob);
+      }
+    } catch (err) {
+      console.warn('[Free Voice Service] Server neural synthesis fallback:', err);
     }
-  } catch (err) {
-    console.warn('[Free Voice Service] Server neural synthesis fallback:', err);
   }
 
   // Pure client-side speech synthesis fallback strictly in Native American English

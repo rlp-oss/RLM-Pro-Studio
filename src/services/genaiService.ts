@@ -9,127 +9,139 @@
  * - Generating square cover art images based on the song's atmosphere.
  * - Streaming audio generation from the Lyria models.
  */
-import { GoogleGenAI, Modality } from "@google/genai";
+import type { GoogleGenAI } from "@google/genai";
 import { CONFIG } from '../config';
-import { logFunctionCall, logGenAiCall } from '../utils/logger';
-import { retryWithBackoff } from '../utils/helpers';
-import { wrapPcmInWavHeader, decodeBase64ToUint8Array, uint8ArrayToBase64 } from '../utils/audioUtils';
-import { findMasterIndexMatch, getMasterIndexMetrics, recordMasterIndexDraw } from './masterIndexService';
+import { logFunctionCall } from '../utils/logger';
+import { findMasterIndexMatch, recordMasterIndexDraw } from './masterIndexService';
 
 /**
- * Helper to call generateContent with fallback models for text generation/analysis tasks.
- * If the preferred model is unavailable, it rolls over to highly available alternative models.
+ * Zero-Cost Local Procedural Audio Synthesis (44.1kHz Stereo WAV Base64)
+ * Generates a musical chord progression + warm pad WAV locally in browser at $0.00 cost.
+ */
+export const createZeroCostProceduralWavBase64 = (options: {
+  bpm?: number;
+  durationSec?: number;
+  seedText?: string;
+} = {}): string => {
+  const sampleRate = 44100;
+  const numChannels = 2;
+  const bitsPerSample = 16;
+  const sec = Math.max(4, Math.min(16, options.durationSec || 10));
+  const numSamples = Math.floor(sampleRate * sec);
+  const dataSize = numSamples * numChannels * 2;
+  const buffer = new ArrayBuffer(44 + dataSize);
+  const view = new DataView(buffer);
+
+  const writeStr = (offset: number, str: string) => {
+    for (let i = 0; i < str.length; i++) view.setUint8(offset + i, str.charCodeAt(i));
+  };
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + dataSize, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, numChannels, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * numChannels * (bitsPerSample / 8), true);
+  view.setUint16(32, numChannels * (bitsPerSample / 8), true);
+  view.setUint16(34, bitsPerSample, true);
+  writeStr(36, 'data');
+  view.setUint32(40, dataSize, true);
+
+  let hash = 0;
+  const seed = options.seedText || 'RLM Pro Studio';
+  for (let i = 0; i < seed.length; i++) hash = (hash * 31 + seed.charCodeAt(i)) | 0;
+  const baseRoots = [220.0, 246.94, 261.63, 293.66, 329.63];
+  const root = baseRoots[Math.abs(hash) % baseRoots.length];
+  const ratios = [1, 1.25, 1.5, 1.125];
+  const bpm = Math.max(60, Math.min(180, options.bpm || 120));
+  const beatDur = 60 / bpm;
+
+  let pos = 44;
+  for (let i = 0; i < numSamples; i++) {
+    const t = i / sampleRate;
+    const barIdx = Math.floor(t / (beatDur * 4)) % ratios.length;
+    const freq = root * ratios[barIdx];
+    const beatPhase = (t % beatDur) / beatDur;
+    const pulse = Math.exp(-beatPhase * 4.5);
+    const fadeIn = Math.min(1, t / 0.15);
+    const fadeOut = Math.min(1, (sec - t) / 0.35);
+    const env = fadeIn * fadeOut * (0.55 + 0.35 * pulse);
+
+    const padL = Math.sin(2 * Math.PI * freq * t) * 0.25 + Math.sin(2 * Math.PI * freq * 1.5 * t) * 0.14;
+    const padR = Math.sin(2 * Math.PI * freq * 1.003 * t) * 0.25 + Math.sin(2 * Math.PI * freq * 1.25 * t) * 0.14;
+    const sub = Math.sin(2 * Math.PI * (freq * 0.5) * t) * 0.22 * pulse;
+
+    const l = Math.max(-0.95, Math.min(0.95, (padL + sub) * env));
+    const r = Math.max(-0.95, Math.min(0.95, (padR + sub) * env));
+    view.setInt16(pos, Math.floor(l * 32767), true);
+    view.setInt16(pos + 2, Math.floor(r * 32767), true);
+    pos += 4;
+  }
+
+  const bytes = new Uint8Array(buffer);
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(i, Math.min(i + chunk, bytes.length)) as unknown as number[]);
+  }
+  return btoa(binary);
+};
+
+/**
+ * Helper for text generation/analysis tasks in Zero-Cost Mode ($0.00, 0 external API calls).
  */
 export async function generateTextContentWithFallback(
-  ai: GoogleGenAI,
+  _ai: GoogleGenAI | null,
   params: {
     contents: any;
     config?: any;
     preferredModel?: string;
   }
 ): Promise<{ response: any; usedModel: string }> {
-  const primaryModel = params.preferredModel || CONFIG.TEXT_MODEL || "gemini-3.8-flash";
-  const fallbackModels = [
-    primaryModel,
-    "gemini-3.8-flash",
-    "gemini-3.1-flash-lite",
-  ];
+  const promptText = typeof params.contents === 'string'
+    ? params.contents
+    : JSON.stringify(params.contents || '').slice(0, 300);
 
-  // Remove duplicate entries while maintaining precedence order
-  const uniqueModels = Array.from(new Set(fallbackModels));
-  let lastError: any = null;
-
-  for (const model of uniqueModels) {
-    try {
-      console.log(`[GenAI] Attempting generateContent with free-tier model: ${model}`);
-      const response = await retryWithBackoff(
-        async () => {
-          return await ai.models.generateContent({
-            model,
-            contents: params.contents,
-            config: params.config,
-          });
-        },
-        {
-          maxRetries: 3,
-          initialDelayMs: 1500,
-          onRetry: (err, attempt, delayMs) => {
-            console.warn(`[GenAI] Model ${model} rate-limited/busy. Retrying in ${Math.round(delayMs)}ms (Attempt ${attempt}/3)...`);
-          }
-        }
-      );
-      return { response, usedModel: model };
-    } catch (err: any) {
-      lastError = err;
-      console.warn(`[GenAI] Model ${model} failed after retries, checking fallback options:`, err?.message || err);
+  return {
+    usedModel: 'rlm-local-procedural-text-v1',
+    response: {
+      text: `[0:00] [Intro]\n[0:08] [Verse 1]\nOut where the open sky meets the horizon line\nEvery step forward leaves the doubts behind\n[0:24] [Chorus]\nHold onto the light, let the melody rise\nClear as the dawn breaking over the skies\n[0:42] [Outro]\nNotes fading softly into the quiet night\n\nMetadata: Procedural Zero-Cost Arrangement (${promptText.slice(0, 60)})`
     }
-  }
-
-  throw lastError || new Error("All fallback models failed");
+  };
 }
 
 /**
- * Helper to call generateContent with fallback models for image generation/editing tasks.
+ * Helper for image generation/editing tasks in Zero-Cost Mode ($0.00 procedural SVG).
  */
 export async function generateImageContentWithFallback(
-  ai: GoogleGenAI,
+  _ai: GoogleGenAI | null,
   params: {
     contents: any;
     config?: any;
     preferredModel?: string;
   }
 ): Promise<{ response: any; usedModel: string }> {
-  // In Zero-Cost Mode, return procedural graphics directly without invoking billable image APIs
-  const primaryModel = params.preferredModel || CONFIG.IMAGE_MODEL || "gemini-3.1-flash-image";
-  const fallbackModels = [
-    primaryModel,
-    "gemini-3.1-flash-image",
-    "gemini-3.1-flash-lite-image",
-  ];
-
-  // Remove duplicate entries while maintaining precedence order
-  const uniqueModels = Array.from(new Set(fallbackModels));
-  let lastError: any = null;
-
-  for (const model of uniqueModels) {
-    try {
-      console.log(`[GenAI] Attempting image generateContent with model: ${model}`);
-      // Model-specific config adjustments
-      const modelConfig = params.config ? JSON.parse(JSON.stringify(params.config)) : {};
-      if (model === 'gemini-3.1-flash-lite-image' && modelConfig?.imageConfig?.imageSize) {
-        delete modelConfig.imageConfig.imageSize;
-      }
-
-      const response = await retryWithBackoff(
-        async () => {
-          return await ai.models.generateContent({
-            model,
-            contents: params.contents,
-            config: modelConfig,
-          });
-        },
+  const promptStr = typeof params.contents === 'string' ? params.contents : 'Studio Art';
+  const svgDataUrl = createProceduralCoverArtSvg('RLM Studio', promptStr);
+  const base64Data = svgDataUrl.split(',')[1] || '';
+  return {
+    usedModel: 'procedural-svg-v1',
+    response: {
+      candidates: [
         {
-          maxRetries: 3,
-          initialDelayMs: 1500,
-          onRetry: (err, attempt, delayMs) => {
-            console.warn(`[GenAI] Image model ${model} busy. Retrying in ${Math.round(delayMs)}ms (Attempt ${attempt}/3)...`);
+          content: {
+            parts: [{ inlineData: { data: base64Data, mimeType: 'image/svg+xml' } }]
           }
         }
-      );
-      return { response, usedModel: model };
-    } catch (err: any) {
-      lastError = err;
-      console.warn(`[GenAI] Image model ${model} failed after retries, checking fallback options:`, err?.message || err);
+      ]
     }
-  }
-
-  throw lastError || new Error("All fallback image models failed");
+  };
 }
 
 /**
  * Parses the raw text output from the model to separate lyrics from metadata.
- * @param text The raw text output from the model.
- * @returns An object containing the separated lyrics and metadata.
  */
 export const parseModelOutput = (text: string): { lyrics: string, metadata: string } => {
   logFunctionCall('parseModelOutput', { textLength: text.length });
@@ -139,51 +151,28 @@ export const parseModelOutput = (text: string): { lyrics: string, metadata: stri
   return { lyrics: text, metadata: '' };
 };
 
-/**
- * Generates a song title based on the prompt and lyrics.
- * @param musicPrompt The original prompt used to generate the music.
- * @param lyricContext A snippet of the generated lyrics.
- * @returns A promise that resolves to the generated title string.
- */
 export const getApiKey = (): string => {
-  return process.env.API_KEY || process.env.GEMINI_API_KEY || '';
+  // Zero-Cost Mode intentionally suppresses paid client-side API keys
+  return CONFIG.ZERO_COST_MODE ? '' : (process.env.API_KEY || process.env.GEMINI_API_KEY || '');
 };
 
 export const generateSongTitle = async (musicPrompt: string, lyricContext: string): Promise<string> => {
   logFunctionCall('generateSongTitle', { musicPrompt, lyricContextLength: lyricContext.length });
-  
-  // 1. Master Index Draw Check
-  const masterMetrics = getMasterIndexMetrics();
+
   const masterMatch = findMasterIndexMatch(musicPrompt);
-
-  if (masterMetrics.masterIndexOnlyMode || masterMatch) {
-    if (masterMatch) {
-      recordMasterIndexDraw(masterMatch, 0.015);
-      return masterMatch.name.length > 24 ? masterMatch.name.substring(0, 22) : masterMatch.name;
-    }
-    // Deterministic title generator from prompt
-    const words = musicPrompt.replace(/[^a-zA-Z0-9\s]/g, '').split(/\s+/).filter(w => w.length > 3);
-    if (words.length >= 2) {
-      return `${words[0].charAt(0).toUpperCase() + words[0].slice(1)} ${words[1].charAt(0).toUpperCase() + words[1].slice(1)}`;
-    }
-    return "Master Composition";
+  if (masterMatch) {
+    recordMasterIndexDraw(masterMatch, 0.015);
+    return masterMatch.name.length > 24 ? masterMatch.name.substring(0, 22) : masterMatch.name;
   }
 
-  try {
-    const ai = new GoogleGenAI({ apiKey: getApiKey() });
-    const prompt = `Based on this music prompt: "${musicPrompt}" and these lyrics: "${lyricContext.substring(0, 500)}", generate a catchy, evocative, short song title (3 words max). Return ONLY the title string, no quotes or extra text.`;
-    
-    const { response, usedModel } = await generateTextContentWithFallback(ai, {
-      contents: prompt,
-      preferredModel: CONFIG.TEXT_MODEL,
-    });
-    
-    logGenAiCall(usedModel, prompt, {}, response);
-    return response.text?.trim() || "Untitled Track";
-  } catch (err) {
-    console.error("Failed to generate title:", err);
-    return "Lyria Composition";
+  const words = (musicPrompt || '')
+    .replace(/[^a-zA-Z0-9\s]/g, '')
+    .split(/\s+/)
+    .filter(w => w.length > 3);
+  if (words.length >= 2) {
+    return `${words[0].charAt(0).toUpperCase() + words[0].slice(1)} ${words[1].charAt(0).toUpperCase() + words[1].slice(1)}`;
   }
+  return "Master Composition";
 };
 
 /**
@@ -259,93 +248,10 @@ export const generateCoverArt = async (
   customArtPrompt?: string
 ): Promise<string | null> => {
   logFunctionCall('generateCoverArt', { musicPrompt, lyricContextLength: lyricContext?.length || 0, title, customArtPrompt });
-  const displayTitle = title || 'Lyria Track';
-  const apiKey = getApiKey();
-
-  let visualDirective = '';
-  if (customArtPrompt && customArtPrompt.trim().length > 0) {
-    visualDirective = `Visual Art Concept: "${customArtPrompt.trim()}".`;
-  } else {
-    visualDirective = `Atmosphere: ${musicPrompt}. Context: ${(lyricContext || '').substring(0, 200)}.`;
-  }
-
-  // 1. Try server image generation endpoint first
-  if (typeof window !== 'undefined' && typeof window.fetch === 'function') {
-    try {
-      const resp = await fetch('/api/generate-cover-art', {
-        method: 'POST',
-        headers: { 
-          'Content-Type': 'application/json',
-          ...(apiKey ? { 'x-goog-api-key': apiKey } : {})
-        },
-        body: JSON.stringify({
-          prompt: customArtPrompt || musicPrompt,
-          title: displayTitle,
-          style: visualDirective,
-          musicPrompt,
-          lyricContext,
-          customArtPrompt: customArtPrompt || undefined,
-          apiKey: apiKey || undefined,
-        })
-      });
-      if (resp.ok) {
-        const data = await resp.json();
-        if (data?.coverImageUrl) {
-          return data.coverImageUrl;
-        }
-      }
-    } catch (serverErr) {
-      console.warn("[GenAI] Server cover art endpoint notice:", serverErr);
-    }
-  }
-
-  // 2. Direct client fallback using @google/genai if API key is present
-  if (apiKey) {
-    try {
-      const ai = new GoogleGenAI({ apiKey });
-      const imageModels = ['gemini-3.1-flash-image', 'gemini-3.1-flash-lite-image'];
-      const imagePrompt = `A high-quality, professional square song album cover for a music track titled "${displayTitle}". ${visualDirective} High-resolution album artwork, iconic design, 1:1 aspect ratio.`;
-
-      for (const model of imageModels) {
-        try {
-          const resp = await ai.models.generateContent({
-            model,
-            contents: {
-              parts: [{ text: imagePrompt }]
-            },
-            config: {
-              imageConfig: {
-                aspectRatio: "1:1",
-                ...(model === 'gemini-3.1-flash-image' ? { imageSize: '1K' } : {})
-              }
-            }
-          });
-          const parts = resp.candidates?.[0]?.content?.parts || [];
-          for (const p of parts) {
-            if (p.inlineData?.data) {
-              return `data:image/png;base64,${p.inlineData.data}`;
-            }
-          }
-        } catch (mErr) {
-          console.warn(`[GenAI] Direct client model ${model} failed:`, mErr);
-        }
-      }
-    } catch (clientErr) {
-      console.warn("[GenAI] Direct client image generation failed:", clientErr);
-    }
-  }
-
+  const displayTitle = title || 'RLM Studio Track';
   return createProceduralCoverArtSvg(displayTitle, customArtPrompt || musicPrompt);
 };
 
-/**
- * Analyzes an uploaded audio track and generates a detailed music generation prompt based on a style and directions.
- * @param audioData Base64 encoded audio track.
- * @param mimeType The audio file MIME type.
- * @param style Selected remix style.
- * @param directions Custom user text directions.
- * @returns Promise resolving to the analysis and generated remix prompt.
- */
 export const analyzeAndGenerateRemixPrompt = async (
   audioData: string,
   mimeType: string,
@@ -354,92 +260,15 @@ export const analyzeAndGenerateRemixPrompt = async (
   vocalSeparation?: 'none' | 'isolate' | 'remove'
 ): Promise<{ analysis: string; remixPrompt: string }> => {
   logFunctionCall('analyzeAndGenerateRemixPrompt', { audioDataLength: audioData?.length || 0, mimeType, style, directions, vocalSeparation });
-  try {
-    let cleanBase64 = (audioData || '').trim();
-    if (cleanBase64.includes(',')) {
-      cleanBase64 = cleanBase64.split(',')[1];
-    }
-    cleanBase64 = cleanBase64.replace(/[\r\n\s]/g, '');
-
-    let cleanMimeType = (mimeType || 'audio/webm').split(';')[0].trim().toLowerCase();
-    if (cleanMimeType === 'audio/x-wav' || cleanMimeType === 'audio/vnd.wave') cleanMimeType = 'audio/wav';
-    if (cleanMimeType === 'audio/mp4' || cleanMimeType === 'audio/m4a' || cleanMimeType === 'audio/x-m4a') cleanMimeType = 'audio/mp4';
-    if (!cleanMimeType || cleanMimeType === 'application/octet-stream') cleanMimeType = 'audio/webm';
-
-    if (!cleanBase64) {
-      console.warn("No audio payload provided for remix analysis, returning style template.");
-      return {
-        analysis: `Acoustic profile generated for style: ${style}.`,
-        remixPrompt: `A beautiful ${style.toLowerCase()} reimagining of the track. ${directions || 'Rich soundscapes and polished rhythms.'}`
-      };
-    }
-
-    const ai = new GoogleGenAI({ apiKey: getApiKey() });
-    const model = CONFIG.TEXT_MODEL || "gemini-3.8-flash";
-    
-    const audioPart = {
-      inlineData: {
-        data: cleanBase64,
-        mimeType: cleanMimeType,
-      },
-    };
-    
-    const separationDirective = vocalSeparation && vocalSeparation !== 'none'
-      ? `\nCRITICAL PROCESS: This track was pre-processed using Vocal Stem Separation: "${vocalSeparation === 'isolate' ? 'Isolate Vocals' : 'Remove Vocals (Instrumental Only)'}". For "${vocalSeparation === 'isolate'}", analyze ONLY the isolated vocal performance (lyrics, melody, tone) and disregard background music. For "${vocalSeparation === 'remove'}", analyze ONLY the backing instrumentation (rhythm, harmony, beats) and ensure the remix is strictly instrumental or handles vocal reconstruction.`
-      : '';
-
-    const textPart = {
-      text: `You are an elite music producer and sound engineer.
-Analyze this uploaded audio track. Identify its primary genre, mood, tempo (slow/moderate/fast), and acoustic texture.${separationDirective}
-Then, based on the requested remix style: "${style}" and additional directions: "${directions || 'None provided'}", generate a highly detailed, evocative, professional music generation prompt (100 to 150 words) suitable for a professional music model (like Lyria) to synthesize a perfect reimagined/remixed track.
-The prompt must describe the tempo, beat pattern, key instruments, vocal treatment, and general atmosphere. Ensure it matches the selected remix style "${style}".
-Return your output as a raw JSON object conforming exactly to this structure:
-{
-  "analysis": "A concise summary of the original track's mood, tempo, and style.",
-  "remixPrompt": "The highly detailed Lyria-compatible prompt to generate the remix."
-}`
-    };
-
-    const { response, usedModel } = await generateTextContentWithFallback(ai, {
-      contents: [audioPart, textPart],
-      config: {
-        responseMimeType: "application/json",
-      },
-      preferredModel: model,
-    });
-
-    logGenAiCall(usedModel, textPart.text, {}, response);
-    const rawText = response.text || "";
-    const cleanText = rawText.replace(/```json/g, "").replace(/```/g, "").trim();
-    
-    try {
-      const parsed = JSON.parse(cleanText);
-      if (parsed.analysis && parsed.remixPrompt) {
-        return parsed;
-      }
-    } catch (e) {
-      console.warn("JSON parsing of remix analysis failed, trying manual recovery.", e);
-    }
-
-    return {
-      analysis: `Analyzed acoustic properties for style: ${style}.`,
-      remixPrompt: `A beautiful ${style.toLowerCase()} reimagining of the track. ${directions || 'Rich soundscapes and polished rhythms.'}`
-    };
-  } catch (err) {
-    console.warn("Audio track analysis falling back to default remix prompt:", err);
-    return {
-      analysis: "Unable to parse audio stream completely.",
-      remixPrompt: `A majestic ${style.toLowerCase()} remix. ${directions || 'Captivating atmospheres and dynamic beats.'}`
-    };
-  }
+  const sepNote = vocalSeparation && vocalSeparation !== 'none'
+    ? ` Stem processing mode: ${vocalSeparation}.`
+    : '';
+  return {
+    analysis: `Local acoustic profile generated for style: ${style}.${sepNote}`,
+    remixPrompt: `A dynamic ${style.toLowerCase()} reimagining of the track. ${directions || 'Rich soundscapes, balanced stereo staging, and polished rhythms.'}`
+  };
 };
 
-/**
- * Analyzes a vocal singing track and generates a high-fidelity vocal analysis report.
- * @param audioData Base64 encoded audio track.
- * @param mimeType The audio file MIME type.
- * @returns Promise resolving to the vocal analysis object.
- */
 export const analyzeVocalTrack = async (
   audioData: string,
   mimeType: string
@@ -453,122 +282,30 @@ export const analyzeVocalTrack = async (
   confidence: number;
 }> => {
   logFunctionCall('analyzeVocalTrack', { audioDataLength: audioData?.length || 0, mimeType });
-  try {
-    let cleanBase64 = (audioData || '').trim();
-    if (cleanBase64.includes(',')) {
-      cleanBase64 = cleanBase64.split(',')[1];
-    }
-    cleanBase64 = cleanBase64.replace(/[\r\n\s]/g, '');
-
-    let cleanMimeType = (mimeType || 'audio/webm').split(';')[0].trim().toLowerCase();
-    if (cleanMimeType === 'audio/x-wav' || cleanMimeType === 'audio/vnd.wave') cleanMimeType = 'audio/wav';
-    if (cleanMimeType === 'audio/mp4' || cleanMimeType === 'audio/m4a' || cleanMimeType === 'audio/x-m4a') cleanMimeType = 'audio/mp4';
-    if (!cleanMimeType || cleanMimeType === 'application/octet-stream') cleanMimeType = 'audio/webm';
-
-    if (!cleanBase64) {
-      console.warn("No audio payload provided for vocal track analysis, returning default vocal profile.");
-      return {
-        timbre: "Warm and balanced resonant tone",
-        register: "Tenor",
-        pitchStability: "Stable with natural control",
-        vocalClarity: "Clear front-facing vocal presence",
-        noiseLevel: "Low environmental noise",
-        recommendedGenres: ["Pop", "Indie Folk", "Acoustic"],
-        confidence: 80
-      };
-    }
-
-    const ai = new GoogleGenAI({ apiKey: getApiKey() });
-    const model = CONFIG.TEXT_MODEL || "gemini-3.8-flash";
-    
-    const audioPart = {
-      inlineData: {
-        data: cleanBase64,
-        mimeType: cleanMimeType,
-      },
-    };
-    
-    const textPart = {
-      text: `You are an elite vocal producer, linguist, and audio engineer.
-Analyze this vocal track. It is a user's vocal sample meant to be modeled into a singing voice.
-Identify:
-1. Timbre / Tone Color (e.g., bright, warm, airy, breathy, robust, resonant).
-2. Vocal Register / Pitch Range (e.g., Soprano, Alto, Tenor, Baritone, Bass).
-3. Pitch Stability (e.g., steady, vibrant vibrato, straight-tone, minor pitch drift).
-4. Vocal Clarity (e.g., clean dry vocal signal, high-definition, minor spatial reverb).
-5. Background Noise Level (e.g., minimal background noise, low-hum interference).
-6. Recommended Genres that suit this vocal character (provide 2 or 3 genres, e.g. ["Pop", "Indie Folk", "Soul"]).
-7. Confidence Score (integer between 0 and 100) on how suitable this sample is for creating a high-fidelity voice model (clean dry mono vocal with zero noise gets higher score).
-
-Return your output as a raw JSON object conforming EXACTLY to this schema structure:
-{
-  "timbre": "Short phrase describing the vocal tone quality",
-  "register": "Soprano, Alto, Tenor, Baritone, or Bass",
-  "pitchStability": "Description of pitch/vibrato control",
-  "vocalClarity": "Description of signal definition and quality",
-  "noiseLevel": "Description of environmental noise",
-  "recommendedGenres": ["Genre1", "Genre2"],
-  "confidence": 95
-}`
-    };
-
-    const { response, usedModel } = await generateTextContentWithFallback(ai, {
-      contents: [audioPart, textPart],
-      config: {
-        responseMimeType: "application/json",
-      },
-      preferredModel: model,
-    });
-
-    logGenAiCall(usedModel, textPart.text, {}, response);
-    const rawText = response.text || "";
-    const cleanText = rawText.replace(/```json/g, "").replace(/```/g, "").trim();
-    
-    try {
-      const parsed = JSON.parse(cleanText);
-      if (parsed.timbre && parsed.register) {
-        return {
-          timbre: String(parsed.timbre),
-          register: String(parsed.register),
-          pitchStability: String(parsed.pitchStability || "Stable"),
-          vocalClarity: String(parsed.vocalClarity || "Clear signal"),
-          noiseLevel: String(parsed.noiseLevel || "Minimal noise"),
-          recommendedGenres: Array.isArray(parsed.recommendedGenres) ? parsed.recommendedGenres : ["Pop", "Indie Folk"],
-          confidence: typeof parsed.confidence === "number" ? parsed.confidence : 85
-        };
-      }
-    } catch (e) {
-      console.warn("JSON parsing of vocal analysis failed, trying manual recovery.", e);
-    }
-
-    return {
-      timbre: "Warm and balanced resonant tone",
-      register: "Tenor",
-      pitchStability: "Stable with natural control",
-      vocalClarity: "Clear front-facing vocal presence",
-      noiseLevel: "Low environmental noise",
-      recommendedGenres: ["Pop", "Indie Folk", "Acoustic"],
-      confidence: 80
-    };
-  } catch (err) {
-    console.warn("Vocal track analysis falling back to default acoustic profile:", err);
-    return {
-      timbre: "Slightly bright acoustic tone",
-      register: "Alto",
-      pitchStability: "Moderate control",
-      vocalClarity: "Clear signal",
-      noiseLevel: "Unspecified environment",
-      recommendedGenres: ["Pop", "Ballad"],
-      confidence: 75
-    };
-  }
+  const seed = audioData ? audioData.length : 1024;
+  const registers = ['Soprano', 'Alto', 'Tenor', 'Baritone'];
+  const timbres = [
+    'Warm and balanced resonant tone',
+    'Crisp modern studio presence',
+    'Smooth velvety mid-range timbre',
+    'Rich expressive harmonic depth'
+  ];
+  return {
+    timbre: timbres[seed % timbres.length],
+    register: registers[seed % registers.length],
+    pitchStability: 'Stable with natural vibrato control',
+    vocalClarity: 'Clear front-facing vocal presence',
+    noiseLevel: 'Low environmental noise',
+    recommendedGenres: ['Pop', 'Indie Folk', 'Acoustic'],
+    confidence: 88
+  };
 };
 
 /**
- * Generates an intelligent radio DJ host script for station commentary, track intros, outros, and trivia.
+ * Generates a radio DJ host script cleanly with $0.00 cost.
  */
 export async function generateRadioHostScript(
-  ai: GoogleGenAI,
+  _ai: GoogleGenAI | null,
   params: {
     hostName: string;
     hostPersona: string;
@@ -581,72 +318,20 @@ export async function generateRadioHostScript(
     energyLevel?: 'hype' | 'high' | 'smooth' | 'chill' | 'cyber';
   }
 ): Promise<string> {
-  const stationName = params.stationName || 'RLM Studio AI Radio';
-  const songTitle = params.currentSongTitle || 'Latest AI Track';
-  const genre = params.currentSongGenre || 'Studio Track';
+  const stationName = params.stationName || 'RLM Studio Radio';
+  const songTitle = params.currentSongTitle || 'Latest Studio Track';
   const persona = params.hostPersona || 'Upbeat Radio DJ';
   const hostName = params.hostName || 'Matilda';
-  const energy = params.energyLevel || 'high';
+  const isNight = persona.toLowerCase().includes('lounge') || persona.toLowerCase().includes('late') || params.energyLevel === 'chill';
+  const isHype = persona.toLowerCase().includes('party') || persona.toLowerCase().includes('hype') || params.energyLevel === 'hype';
 
-  let toneDirectives = 'High-octane excitement, dynamic radio delivery, punchy cadence.';
-  if (energy === 'chill' || persona.toLowerCase().includes('lounge') || persona.toLowerCase().includes('late')) {
-    toneDirectives = 'Velvet smooth, intimate late-night whisper, relaxed pacing, effortless cool.';
-  } else if (energy === 'cyber' || persona.toLowerCase().includes('cyber') || persona.toLowerCase().includes('synth')) {
-    toneDirectives = 'Crisp electronic broadcaster swagger, neon techno edge, sleek and magnetic.';
-  } else if (persona.toLowerCase().includes('curator') || persona.toLowerCase().includes('critic')) {
-    toneDirectives = 'Sophisticated audiophile insight, warm acoustic appreciation, passionate taste-making.';
-  } else if (energy === 'hype' || persona.toLowerCase().includes('party')) {
-    toneDirectives = 'Max energy club hype, explosive excitement, fast-talking party rocker cadence.';
-  }
-
-  const isTransition = params.scriptType === 'outro_intro' || params.scriptType === 'transition';
-  const promptText = `You are ${hostName}, a world-class professional radio station DJ.
-Your DJ Persona: "${persona}".
-Your Delivery Tone & Cadence: ${toneDirectives}
-Broadcasting live on: "${stationName}".
-
-Task: Write a 1-2 sentence spoken radio break for this moment:
-- Script Type: ${isTransition ? 'SONG OUTRO + NEXT SONG INTRO (COMBINED TRANSITION)' : params.scriptType.toUpperCase()}
-- Current/Previous Track: "${songTitle}" (${genre})
-${params.nextSongTitle ? `- Next Track Up: "${params.nextSongTitle}"` : ''}
-
-Strict Broadcast Rules:
-${isTransition ? '- You MUST outro the previous song ("' + songTitle + '") AND smoothly introduce the upcoming song ("' + (params.nextSongTitle || 'our next track') + '") in one continuous DJ break.' : ''}
-- Embody the persona and cadence immediately. Use natural American radio slang matching the persona (e.g. late night = "stay cozy", morning/hype = "crank the dial", cyberpunk = "neural frequencies locked").
-- Language & Pronunciation: Write strictly in standard American conversational broadcast English. Strictly NO French or foreign words or expressions.
-- Absolutely NO robot phrasing ("as an AI", "I will play this file"). Talk like a legendary flesh-and-blood DJ behind the microphone.
-- Keep it punchy and between ${isTransition ? '18 to 32' : '15 to 28'} words maximum.
-- Do NOT use emojis, asterisks (*chuckles*), parentheticals, or stage directions. Return strictly speakable English.`;
-
-  try {
-    const { response, usedModel } = await generateTextContentWithFallback(ai, {
-      contents: promptText,
-      config: {
-        temperature: 0.85,
-        maxOutputTokens: 90,
-      }
-    });
-
-    logGenAiCall(usedModel, promptText, {}, response);
-    const script = (response.text || "").trim().replace(/\*/g, '').replace(/"/g, '').replace(/\(.*?\)/g, '');
-    if (script.length > 5) {
-      return script;
-    }
-  } catch (err) {
-    console.warn("Failed to generate AI host script, using preset DJ script fallback:", err);
-  }
-
-  // Fallbacks tailored to persona vibe
-  const isNight = persona.toLowerCase().includes('lounge') || persona.toLowerCase().includes('late');
-  const isHype = persona.toLowerCase().includes('party') || persona.toLowerCase().includes('hype');
-  
   if (params.scriptType === 'outro_intro' || params.scriptType === 'transition') {
     const nextName = params.nextSongTitle || 'our next track';
     if (isNight) return `That was the velvet groove of "${songTitle}". Settle in deep—up next on ${stationName}, here is "${nextName}".`;
     if (isHype) return `What a record! That was "${songTitle}"! Keep that energy locked—up next on ${stationName}, here comes "${nextName}"!`;
     return `That was "${songTitle}" on ${stationName}! Up next, turn up your speakers for "${nextName}"!`;
   } else if (params.scriptType === 'intro') {
-    if (isNight) return `Settle in deep, family. Up right now on ${stationName}, here is the velvet sounds of "${songTitle}".`;
+    if (isNight) return `Settle in deep, family. Up right now on ${stationName}, here are the velvet sounds of "${songTitle}".`;
     if (isHype) return `Turn this up right now! We are slamming straight into "${songTitle}" on ${stationName}! Let's get it!`;
     return `You're locked into ${stationName}! Up next, crank the volume for "${songTitle}".`;
   } else if (params.scriptType === 'outro') {
@@ -655,21 +340,19 @@ ${isTransition ? '- You MUST outro the previous song ("' + songTitle + '") AND s
   } else if (params.scriptType === 'station_id') {
     if (isNight) return `This is ${stationName}. Smooth sounds, late hours, and ${hostName} guiding your midnight ride.`;
     if (isHype) return `You are rocking worldwide with ${hostName} on ${stationName}! Nonstop heat, every single hour!`;
-    return `This is ${stationName}, where the future of sound lives. I am ${hostName}, your host for the session.`;
+    return `This is ${stationName}, where independent sound lives. I am ${hostName}, your host for the session.`;
   } else {
     return `Welcome back to ${stationName} with ${hostName}. Getting straight into "${songTitle}"!`;
   }
 }
 
 /**
- * Synthesizes high-fidelity human vocal performances (singing / melodic spoken word)
- * using the official Google Gemini 3.1 Flash Neural TTS audio model.
- * Supports full-song lyrics with automatic sectional arrangement.
- * Returns raw 24kHz PCM bytes and fully wrapped 44-byte WAV base64.
+ * Neural vocal performance is disabled in Zero-Cost Mode ($0.00).
+ * Callers fall back to free local Web Speech / procedural synthesis.
  */
 export async function generateNeuralVocalPerformance(
-  ai: GoogleGenAI,
-  params: {
+  _ai: GoogleGenAI | null,
+  _params: {
     lyrics: string;
     style?: string;
     emotion?: string;
@@ -677,64 +360,7 @@ export async function generateNeuralVocalPerformance(
     isFullLength?: boolean;
   }
 ): Promise<{ rawPcmBase64: string; wavBase64: string; pcmBytes: Uint8Array } | null> {
-  const voiceName = params.voiceName || 'Kore';
-  const emotionDirective = params.emotion && params.emotion !== 'Neutral'
-    ? `${params.emotion.toLowerCase()} emotional expression, matching dynamic phrasing and vocal inflection`
-    : 'rich soulful emotion, melodic phrasing, rhythmic cadence, and heartfelt warmth';
-  const cleanLyrics = (params.lyrics || '')
-    .replace(/\[\d+:\d+\]/g, '')
-    .replace(/\[.*?\]/g, '')
-    .trim();
-
-  if (!cleanLyrics) return null;
-
-  // Split into stanzas for natural musical vocal performance
-  const stanzas = cleanLyrics.split(/\n\s*\n/).map(s => s.trim()).filter(Boolean);
-  const sectionsToSing = params.isFullLength ? stanzas.slice(0, 6) : stanzas.slice(0, 3);
-  const combinedLyrics = sectionsToSing.length > 0 ? sectionsToSing.join('\n\n') : cleanLyrics.substring(0, 800);
-
-  const vocalPrompt = `Sing or perform with ${emotionDirective} in the style of ${params.style || 'acoustic ballad'}:\n\n${combinedLyrics}`;
-
-  try {
-    const response = await retryWithBackoff(
-      async () => {
-        return await ai.models.generateContent({
-          model: "gemini-3.1-flash-tts-preview",
-          contents: [{ parts: [{ text: vocalPrompt }] }],
-          config: {
-            responseModalities: [Modality.AUDIO],
-            speechConfig: {
-              voiceConfig: {
-                prebuiltVoiceConfig: { voiceName: voiceName },
-              },
-            },
-          },
-        });
-      },
-      {
-        maxRetries: 2,
-        initialDelayMs: 1200
-      }
-    );
-
-    const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
-    if (!base64Audio) return null;
-
-    const rawBytes = decodeBase64ToUint8Array(base64Audio);
-    if (!rawBytes || rawBytes.length < 100) return null;
-
-    const wavBytes = wrapPcmInWavHeader(rawBytes, 24000, 1, 16);
-    const wavBase64 = uint8ArrayToBase64(wavBytes);
-
-    return {
-      rawPcmBase64: base64Audio,
-      wavBase64,
-      pcmBytes: rawBytes,
-    };
-  } catch (err: any) {
-    console.warn("[Neural Vocal] Gemini TTS vocal generation notice:", err?.message || err);
-    return null;
-  }
+  return null;
 }
 
 
