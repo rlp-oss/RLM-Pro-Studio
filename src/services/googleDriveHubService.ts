@@ -14,6 +14,7 @@
  */
 
 import { ensureDAWCompliantWavBlob } from '../utils/audioUtils';
+import { fetchWithJitToken } from '../lib/securityClient';
 
 export interface DriveFolderStructure {
   rootFolderId: string;
@@ -725,7 +726,7 @@ export async function scanAndRelinkDriveAudio(
 
   // 5. Trigger fast parallel server-side disk streaming in background
   if (itemsToIngestOnServer.length > 0) {
-    fetch('/api/vault/drive/batch-ingest', {
+    fetchWithJitToken('/api/vault/drive/batch-ingest', 'egress-proxy', 'egress.drive_ingest', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -737,6 +738,11 @@ export async function scanAndRelinkDriveAudio(
       })
     }).then(res => res.json()).then(data => {
       console.log(`[Fast Drive Sync] Server background ingestion:`, data);
+      if (typeof window !== 'undefined' && data?.ingestedCount > 0) {
+        window.dispatchEvent(new CustomEvent('rlm_vault_audio_updated', {
+          detail: { ingestedCount: data.ingestedCount }
+        }));
+      }
     }).catch(err => {
       console.warn('[Fast Drive Sync] Background server ingest notice:', err);
     });

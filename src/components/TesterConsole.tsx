@@ -32,8 +32,8 @@ import {
   Trash2,
   FileText
 } from 'lucide-react';
-import { db, checkIsQuotaExceeded, markQuotaExceeded } from '../services/firebaseService';
-import { collection, getDocs, addDoc, updateDoc, deleteDoc, doc, onSnapshot, disableNetwork } from 'firebase/firestore';
+import { db, auth, checkIsQuotaExceeded, markQuotaExceeded } from '../services/firebaseService';
+import { collection, getDocs, addDoc, updateDoc, deleteDoc, doc, onSnapshot, query, where } from 'firebase/firestore';
 import { SUBSCRIPTION_TIERS, SubscriptionTierId, CREDIT_PACKS } from '../config/subscriptionTiers';
 import type { ContributorRole } from '../lib/humanSdk';
 import {
@@ -198,23 +198,37 @@ export const TesterConsole: React.FC<{ onClose: () => void }> = ({ onClose }) =>
     localStorage.setItem('crm_tester_feedback', JSON.stringify(feedbackList));
   }, [feedbackList]);
 
+  const getScopedTestersQuery = () => {
+    const currentUser = auth.currentUser;
+    if (!currentUser) return null;
+    const isBootstrapAdmin = currentUser.email === 'codygermain032@gmail.com' && currentUser.emailVerified;
+    return isBootstrapAdmin
+      ? collection(db, 'testers')
+      : query(collection(db, 'testers'), where('ownerUid', '==', currentUser.uid));
+  };
+
   useEffect(() => {
-    if (checkIsQuotaExceeded()) {
+    if (checkIsQuotaExceeded() || !auth.currentUser) {
       setUsingFirestore(false);
       return;
     }
     let unsubscribe: (() => void) | null = null;
     try {
-      const testersCol = collection(db, 'testers');
-      unsubscribe = onSnapshot(testersCol, 
+      const testersQuery = getScopedTestersQuery();
+      if (!testersQuery) {
+        setUsingFirestore(false);
+        return;
+      }
+
+      unsubscribe = onSnapshot(testersQuery, 
         (snapshot) => {
           if (!snapshot.empty) {
-            const data = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Tester));
+            const data = snapshot.docs.map(d => ({ id: d.id, ...(d.data() as Record<string, any>) } as Tester));
             setTesters(data);
             setUsingFirestore(true);
           }
         }, 
-        (err) => {
+        () => {
           markQuotaExceeded();
           setUsingFirestore(false);
           if (unsubscribe) {
@@ -223,7 +237,7 @@ export const TesterConsole: React.FC<{ onClose: () => void }> = ({ onClose }) =>
         }
       );
       return () => { if (unsubscribe) unsubscribe(); };
-    } catch (e) {
+    } catch {
       markQuotaExceeded();
       setUsingFirestore(false);
     }
@@ -282,9 +296,10 @@ export const TesterConsole: React.FC<{ onClose: () => void }> = ({ onClose }) =>
         createdAt: new Date().toISOString()
       };
 
-      if (usingFirestore && !checkIsQuotaExceeded()) {
+      if (usingFirestore && !checkIsQuotaExceeded() && auth.currentUser) {
         try {
           await addDoc(collection(db, 'testers'), {
+            ownerUid: auth.currentUser.uid,
             name: newTester.name,
             email: newTester.email,
             role: newTester.role,
@@ -351,9 +366,10 @@ Cleanroom SDK: ${HUMAN_SDK_VERSION}
       await new Promise(resolve => setTimeout(resolve, 400));
 
       // Update Firestore or local state
-      if (usingFirestore && !checkIsQuotaExceeded()) {
+      const testersQ = getScopedTestersQuery();
+      if (usingFirestore && !checkIsQuotaExceeded() && testersQ) {
         try {
-          const snapshot = await getDocs(collection(db, 'testers'));
+          const snapshot = await getDocs(testersQ);
           const matchedDoc = snapshot.docs.find(d => d.id === testerId || d.data().email === targetTester.email);
           if (matchedDoc) {
             await updateDoc(doc(db, 'testers', matchedDoc.id), {
@@ -383,9 +399,10 @@ Cleanroom SDK: ${HUMAN_SDK_VERSION}
       addLog(`PUT -> /api/testers/${testerId}/subscription-tier { subscription_tier: "${tier}" }`);
       await new Promise(resolve => setTimeout(resolve, 400));
 
-      if (usingFirestore && !checkIsQuotaExceeded()) {
+      const testersQ = getScopedTestersQuery();
+      if (usingFirestore && !checkIsQuotaExceeded() && testersQ) {
         try {
-          const snapshot = await getDocs(collection(db, 'testers'));
+          const snapshot = await getDocs(testersQ);
           const matchedDoc = snapshot.docs.find(d => d.id === testerId || d.data().email === tester.email);
           if (matchedDoc) {
             await updateDoc(doc(db, 'testers', matchedDoc.id), {
@@ -419,9 +436,10 @@ Cleanroom SDK: ${HUMAN_SDK_VERSION}
       addLog(`Omega Contributor Session Reset: status="${resetRes.status}" [contributorId: ${resetRes.contributorId}]`);
 
       const updatedStatus = 'trialing';
-      if (usingFirestore && !checkIsQuotaExceeded()) {
+      const testersQ = getScopedTestersQuery();
+      if (usingFirestore && !checkIsQuotaExceeded() && testersQ) {
         try {
-          const snapshot = await getDocs(collection(db, 'testers'));
+          const snapshot = await getDocs(testersQ);
           const matchedDoc = snapshot.docs.find(d => d.id === testerId || d.data().email === tester.email);
           if (matchedDoc) {
             await updateDoc(doc(db, 'testers', matchedDoc.id), {
@@ -468,9 +486,10 @@ Cleanroom SDK: ${HUMAN_SDK_VERSION}
       const paidAmount = SUBSCRIPTION_TIERS[omegaModalTier]?.priceMonthly ? `$${SUBSCRIPTION_TIERS[omegaModalTier].priceMonthly.toFixed(2)}` : '$0.00';
       addLog(`Omega Webhook Event: omega.subscription.activated [id: ${entitlementID}, plan: "${omegaModalTier.toUpperCase()}", amount: ${paidAmount}, status: "active"]`);
       
-      if (usingFirestore && !checkIsQuotaExceeded()) {
+      const testersQ = getScopedTestersQuery();
+      if (usingFirestore && !checkIsQuotaExceeded() && testersQ) {
         try {
-          const snapshot = await getDocs(collection(db, 'testers'));
+          const snapshot = await getDocs(testersQ);
           const matchedDoc = snapshot.docs.find(d => d.id === omegaModalTester.id || d.data().email === omegaModalTester.email);
           if (matchedDoc) {
             await updateDoc(doc(db, 'testers', matchedDoc.id), {
@@ -552,9 +571,10 @@ Cleanroom SDK: ${HUMAN_SDK_VERSION}
         logMsg = `⚠️ omega.webhook: Payment failed on Omega main site. Status switched to PAST_DUE.`;
       }
 
-      if (usingFirestore && !checkIsQuotaExceeded()) {
+      const testersQ = getScopedTestersQuery();
+      if (usingFirestore && !checkIsQuotaExceeded() && testersQ) {
         try {
-          const snapshot = await getDocs(collection(db, 'testers'));
+          const snapshot = await getDocs(testersQ);
           const matchedDoc = snapshot.docs.find(d => d.id === targetTester.id || d.data().email === targetTester.email);
           if (matchedDoc) {
             await updateDoc(doc(db, 'testers', matchedDoc.id), {
@@ -645,9 +665,10 @@ Cleanroom SDK: ${HUMAN_SDK_VERSION}
     addLog(`Removing tester ${testerId} from beta registry...`);
     
     try {
-      if (usingFirestore && !checkIsQuotaExceeded()) {
+      const testersQ = getScopedTestersQuery();
+      if (usingFirestore && !checkIsQuotaExceeded() && testersQ) {
         try {
-          const snapshot = await getDocs(collection(db, 'testers'));
+          const snapshot = await getDocs(testersQ);
           const matchedDoc = snapshot.docs.find(d => d.id === testerId);
           if (matchedDoc) {
             await deleteDoc(doc(db, 'testers', matchedDoc.id));

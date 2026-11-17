@@ -1,23 +1,237 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // 1. Global Safety Net
+    // 1. Global Safety Net (Default Deny)
     match /{document=**} {
       allow read, write: if false;
     }
 
-    // 2. User Document Security
-    match /users/{userId} {
-      allow read, write: if request.auth != null && request.auth.uid == userId;
+    // 2. Hardened Identity & Validation Primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
 
-      match /{allSubcollections=**} {
-        allow read, write: if request.auth != null && request.auth.uid == userId;
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isEmailVerified() {
+      return request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && isEmailVerified() && (
+        request.auth.token.email == 'codygermain032@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasOnly([
+        'email',
+        'displayName',
+        'photoURL',
+        'createdAt',
+        'updatedAt',
+        'activeProjectId',
+        'costCap',
+        'credits',
+        'song_credits',
+        'subscription_tier',
+        'current_subscription_status',
+        'lastCreditResetMonth',
+        'projects',
+        'customVoices',
+        'deletedEntityIds'
+      ]) &&
+      (!('email' in data) || (data.email is string && data.email.size() <= 254)) &&
+      (!('displayName' in data) || data.displayName == null || (data.displayName is string && data.displayName.size() <= 160)) &&
+      (!('photoURL' in data) || data.photoURL == null || (data.photoURL is string && data.photoURL.size() <= 1024)) &&
+      (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 64)) &&
+      (!('updatedAt' in data) || data.updatedAt is timestamp || (data.updatedAt is string && data.updatedAt.size() <= 64)) &&
+      (!('activeProjectId' in data) || (data.activeProjectId is string && data.activeProjectId.size() <= 128)) &&
+      (!('costCap' in data) || (data.costCap is number && data.costCap >= 0 && data.costCap <= 100000)) &&
+      (!('credits' in data) || (data.credits is number && data.credits >= 0 && data.credits <= 1000000)) &&
+      (!('song_credits' in data) || (data.song_credits is number && data.song_credits >= 0 && data.song_credits <= 1000000)) &&
+      (!('subscription_tier' in data) || data.subscription_tier in ['free', 'creator', 'pro', 'producer']) &&
+      (!('current_subscription_status' in data) || data.current_subscription_status in ['active', 'past_due', 'trialing', 'canceled']) &&
+      (!('lastCreditResetMonth' in data) || (data.lastCreditResetMonth is string && data.lastCreditResetMonth.size() <= 32)) &&
+      (!('projects' in data) || (data.projects is list && data.projects.size() <= 200)) &&
+      (!('customVoices' in data) || (data.customVoices is list && data.customVoices.size() <= 100)) &&
+      (!('deletedEntityIds' in data) || (data.deletedEntityIds is list && data.deletedEntityIds.size() <= 1000 && (data.deletedEntityIds.size() == 0 || data.deletedEntityIds[0] is string)));
+    }
+
+    function isValidRvcPreset(data) {
+      return data.keys().hasAll([
+        'name',
+        'pitchShift',
+        'indexRate',
+        'filterRadius',
+        'protectVoiceless',
+        'apiMode',
+        'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'name',
+        'pitchShift',
+        'indexRate',
+        'filterRadius',
+        'protectVoiceless',
+        'modelUrl',
+        'indexUrl',
+        'apiMode',
+        'createdAt'
+      ]) &&
+      data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+      data.pitchShift is number && data.pitchShift >= -24 && data.pitchShift <= 24 &&
+      data.indexRate is number && data.indexRate >= 0 && data.indexRate <= 1 &&
+      data.filterRadius is number && data.filterRadius >= 0 && data.filterRadius <= 10 &&
+      data.protectVoiceless is number && data.protectVoiceless >= 0 && data.protectVoiceless <= 1 &&
+      data.apiMode is string && data.apiMode.size() >= 1 && data.apiMode.size() <= 40 &&
+      (!('modelUrl' in data) || data.modelUrl == null || (data.modelUrl is string && data.modelUrl.size() <= 1024)) &&
+      (!('indexUrl' in data) || data.indexUrl == null || (data.indexUrl is string && data.indexUrl.size() <= 1024));
+    }
+
+    function isValidAudioTrackDoc(data) {
+      return data.keys().hasAll(['trackId']) &&
+        data.keys().hasOnly(['trackId', 'totalChunks', 'chunkIndex', 'data', 'updatedAt']) &&
+        data.trackId is string && data.trackId.size() >= 1 && data.trackId.size() <= 128 &&
+        (!('totalChunks' in data) || (data.totalChunks is number && data.totalChunks >= 1 && data.totalChunks <= 100)) &&
+        (!('chunkIndex' in data) || (data.chunkIndex is number && data.chunkIndex >= 0 && data.chunkIndex <= 100)) &&
+        (!('data' in data) || (data.data is string && data.data.size() <= 900000)) &&
+        (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
+    }
+
+    function isValidRadioStationDoc(data) {
+      return data.keys().hasOnly(['folders', 'stationName', 'rotationSongIds', 'updatedAt']) &&
+        (!('folders' in data) || (data.folders is list && data.folders.size() <= 200)) &&
+        (!('stationName' in data) || (data.stationName is string && data.stationName.size() <= 160)) &&
+        (!('rotationSongIds' in data) || (data.rotationSongIds is list && data.rotationSongIds.size() <= 1000 && (data.rotationSongIds.size() == 0 || data.rotationSongIds[0] is string))) &&
+        (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
+    }
+
+    function isValidTester(data) {
+      return data.keys().hasAll([
+        'ownerUid',
+        'name',
+        'email',
+        'app_access_list',
+        'current_subscription_status',
+        'subscription_tier',
+        'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'ownerUid',
+        'name',
+        'email',
+        'role',
+        'corridor',
+        'app_access_list',
+        'current_subscription_status',
+        'subscription_tier',
+        'createdAt'
+      ]) &&
+      data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+      data.name is string && data.name.size() >= 1 && data.name.size() <= 160 &&
+      data.email is string && data.email.size() >= 3 && data.email.size() <= 254 &&
+      (!('role' in data) || data.role in ['$FOOD', '$MED', '$CREW', 'Developer']) &&
+      (!('corridor' in data) || (data.corridor is string && data.corridor.size() <= 120)) &&
+      data.app_access_list is list && data.app_access_list.size() <= 20 &&
+      (data.app_access_list.size() == 0 || data.app_access_list[0] is string) &&
+      data.current_subscription_status in ['active', 'past_due', 'trialing', 'canceled'] &&
+      data.subscription_tier in ['free', 'creator', 'pro', 'producer'] &&
+      data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 64;
+    }
+
+    // 3. Admins Allowlist Registry (read-only lookup for verified admins)
+    match /admins/{adminUid} {
+      allow get: if isSignedIn() && isEmailVerified() && isValidId(adminUid) && request.auth.uid == adminUid;
+      allow list, write: if false;
+    }
+
+    // 4. Owner-Isolated User Workspace & PII
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow create: if isSignedIn() && isValidId(userId) && isOwner(userId) && isValidUserProfile(incoming());
+      allow update: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin()) &&
+        isValidUserProfile(incoming()) &&
+        (!('createdAt' in existing()) || !('createdAt' in incoming()) || incoming().createdAt == existing().createdAt);
+      allow delete: if isValidId(userId) && (isOwner(userId) || isAdmin());
+
+      match /rvc_presets/{presetId} {
+        allow get: if isValidId(userId) && isValidId(presetId) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && (isOwner(userId) || isAdmin());
+        allow create: if isSignedIn() && isValidId(userId) && isValidId(presetId) &&
+          (isOwner(userId) || isAdmin()) &&
+          isValidRvcPreset(incoming()) &&
+          incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(presetId) && (isOwner(userId) || isAdmin());
+      }
+
+      match /audio_tracks/{trackDocId} {
+        allow get: if isValidId(userId) && isValidId(trackDocId) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && (isOwner(userId) || isAdmin());
+        allow create: if isSignedIn() && isValidId(userId) && isValidId(trackDocId) &&
+          (isOwner(userId) || isAdmin()) &&
+          isValidAudioTrackDoc(incoming());
+        allow update: if isSignedIn() && isValidId(userId) && isValidId(trackDocId) &&
+          (isOwner(userId) || isAdmin()) &&
+          isValidAudioTrackDoc(incoming()) &&
+          incoming().trackId == existing().trackId;
+        allow delete: if isValidId(userId) && isValidId(trackDocId) && (isOwner(userId) || isAdmin());
+      }
+
+      match /radio_station/{stationDocId} {
+        allow get: if isValidId(userId) && isValidId(stationDocId) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && (isOwner(userId) || isAdmin());
+        allow create: if isSignedIn() && isValidId(userId) && isValidId(stationDocId) &&
+          (isOwner(userId) || isAdmin()) &&
+          isValidRadioStationDoc(incoming());
+        allow update: if isSignedIn() && isValidId(userId) && isValidId(stationDocId) &&
+          (isOwner(userId) || isAdmin()) &&
+          isValidRadioStationDoc(incoming());
+        allow delete: if isValidId(userId) && isValidId(stationDocId) && (isOwner(userId) || isAdmin());
       }
     }
 
-    // 3. Testers Collection Security
+    // 5. Owner-Isolated Contributors / Testers Collection (Closes cross-tenant PII leak)
     match /testers/{testerId} {
-      allow read, write: if request.auth != null;
+      allow get: if isSignedIn() && isEmailVerified() && isValidId(testerId) &&
+        (isAdmin() || existing().ownerUid == request.auth.uid);
+      allow list: if isSignedIn() && isEmailVerified() &&
+        (isAdmin() || resource.data.ownerUid == request.auth.uid);
+      allow create: if isSignedIn() && isEmailVerified() && isValidId(testerId) &&
+        isValidTester(incoming()) &&
+        incoming().ownerUid == request.auth.uid;
+      allow update: if isSignedIn() && isEmailVerified() && isValidId(testerId) &&
+        isValidTester(incoming()) &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        (isAdmin() || (
+          existing().ownerUid == request.auth.uid &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'app_access_list',
+            'current_subscription_status',
+            'subscription_tier',
+            'role',
+            'corridor'
+          ])
+        ));
+      allow delete: if isSignedIn() && isEmailVerified() && isValidId(testerId) &&
+        (isAdmin() || existing().ownerUid == request.auth.uid);
     }
   }
 }

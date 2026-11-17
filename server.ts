@@ -13,6 +13,19 @@ import {
   RLM_FLEET_META,
 } from './src/lib/humanSdk.ts';
 import type { ContributorRole } from './src/lib/humanSdk.ts';
+import {
+  agenticTrustExchangeMiddleware,
+  behavioralRiskMiddleware,
+  getClientFingerprint,
+  getDefenseTelemetrySnapshot,
+  issueJitToken,
+  microSegmentationMiddleware,
+  requireJitScope,
+  resolveOmegaGatewaySigningSecret,
+  resolveServerOnlyGeminiKey,
+  validateSafeOutboundUrl,
+} from './src/security/defenseEngine.ts';
+import type { TrustZone } from './src/security/defenseEngine.ts';
 
 const SERVER_FILENAME = typeof __filename !== 'undefined' ? __filename : fileURLToPath(import.meta.url);
 const SERVER_DIRNAME = typeof __dirname !== 'undefined' ? __dirname : path.dirname(SERVER_FILENAME);
@@ -837,10 +850,65 @@ async function startServer() {
   );
   app.use(express.urlencoded({ extended: true, limit: '100mb' }));
 
+  // Five-Step Zero-Trust Security Architecture Middleware
+  app.use(behavioralRiskMiddleware);
+  app.use(microSegmentationMiddleware);
+  app.use(agenticTrustExchangeMiddleware);
+
+  // Step 1: Issue Short-Lived, Scope-Bound Ephemeral JIT Capability Tokens
+  app.post('/api/security/jit-token', (req: Request, res: Response) => {
+    const body = req.body ?? {};
+    const requestedZone = typeof body.zone === 'string' ? (body.zone.trim() as TrustZone) : 'vault-destructive';
+    const requestedAction = typeof body.action === 'string' ? body.action.trim() : '';
+    const resourceId = typeof body.resourceId === 'string' ? body.resourceId.trim().slice(0, 128) : undefined;
+
+    const ALLOWED_JIT_ZONES: ReadonlySet<TrustZone> = new Set([
+      'vault-destructive',
+      'system-admin',
+      'egress-proxy',
+      'omega-control-plane',
+    ]);
+
+    if (!ALLOWED_JIT_ZONES.has(requestedZone) || !requestedAction || !/^[a-z0-9._-]{3,64}$/i.test(requestedAction)) {
+      return res.status(400).json({
+        ok: false,
+        code: 'JIT_INVALID_SCOPE',
+        error: 'Valid zone and action scope required for ephemeral credential issuance.',
+      });
+    }
+
+    const clientFp = getClientFingerprint(req);
+    const issued = issueJitToken({
+      zone: requestedZone,
+      action: requestedAction,
+      clientFp,
+      resourceId,
+      ttlSeconds: 180,
+    });
+
+    return res.json({
+      ok: true,
+      token: issued.token,
+      zone: issued.payload.zone,
+      action: issued.payload.action,
+      expiresAt: new Date(issued.payload.exp * 1000).toISOString(),
+      ttlSeconds: 180,
+    });
+  });
+
+  // Safe Security Posture Readout (zero secret exposure)
+  app.get('/api/security/posture', (_req: Request, res: Response) => {
+    return res.json({
+      ok: true,
+      architecture: 'Five-Step Zero-Trust Cloud Defense',
+      telemetry: getDefenseTelemetrySnapshot(),
+    });
+  });
+
   const sendCleanroomHealth = (_req: Request, res: Response) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Omega-Signature');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Omega-Signature, X-RLM-JIT-Token');
     res.status(200).json({
       ok: true,
       status: 'ok',
@@ -855,7 +923,7 @@ async function startServer() {
   app.options(['/api/health', '/api/fleet/rlm-pro-studio/health', '/api/omega/webhook', '/api/omega/create-gateway-session'], (_req, res) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Omega-Signature');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Omega-Signature, X-RLM-JIT-Token');
     res.status(204).end();
   });
 
@@ -978,7 +1046,7 @@ async function startServer() {
           rssMB: Number((mem.rss / (1024 * 1024)).toFixed(2)),
         },
         storage: {
-          directories: dirChecks,
+          directories: dirChecks.map((d: any) => ({ name: d.name, exists: Boolean(d.exists), writable: Boolean(d.writable) })),
           vault: {
             status: vaultStatus,
             sizeBytes: vaultSizeBytes,
@@ -1008,8 +1076,8 @@ async function startServer() {
     }
   });
 
-  // Automated System Self-Repair Endpoint
-  app.post('/api/system/repair', (req, res) => {
+  // Automated System Self-Repair Endpoint (Step 1 & 2: JIT Scoped Admin Zone)
+  app.post('/api/system/repair', requireJitScope('system-admin', 'system.repair'), (req, res) => {
     try {
       const repairsPerformed: string[] = [];
 
@@ -1147,9 +1215,10 @@ async function startServer() {
   });
 
   // Delete an entire album / project and all its tracks
-  app.delete('/api/vault/project/:projectId', (req, res) => {
+  app.delete('/api/vault/project/:projectId', requireJitScope('vault-destructive', 'vault.delete_project'), (req, res) => {
     try {
-      const { projectId } = req.params;
+      const rawProjectId = req.params.projectId;
+      const projectId = Array.isArray(rawProjectId) ? rawProjectId[0] : rawProjectId;
       if (!projectId) return res.status(400).json({ error: 'projectId is required' });
 
       const projects = loadProjectsVault();
@@ -1181,7 +1250,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/vault/delete-project', (req, res) => {
+  app.post('/api/vault/delete-project', requireJitScope('vault-destructive', 'vault.delete_project'), (req, res) => {
     try {
       const { projectId } = req.body || {};
       if (!projectId) return res.status(400).json({ error: 'projectId is required' });
@@ -1300,16 +1369,30 @@ async function startServer() {
         }
       }
 
-      const resp = await fetch(fetchUrl);
+      // Step 5: Egress & Exfiltration Guardrails (HTTPS + Domain Allowlist + DNS Rebinding Protection)
+      const safeOutbound = await validateSafeOutboundUrl(fetchUrl, 'media-ingest');
+      if (!safeOutbound.ok) {
+        console.warn(`[Egress Guardrail] Blocked unsafe remote audio ingestion for ${songId}: ${safeOutbound.reason}`);
+        return false;
+      }
+
+      const resp = await fetch(safeOutbound.url.toString(), {
+        signal: AbortSignal.timeout(15_000),
+      });
       if (!resp.ok) return false;
       const contentType = resp.headers.get('content-type') || '';
       if (contentType.includes('text/') || contentType.includes('application/json') || contentType.includes('html')) {
         console.warn(`[Vault Audio] Ingestion aborted for ${songId}: Remote returned non-audio Content-Type (${contentType})`);
         return false;
       }
+      const contentLengthHeader = Number(resp.headers.get('content-length') || '0');
+      if (contentLengthHeader > 50 * 1024 * 1024) {
+        console.warn(`[Egress Guardrail] Ingestion aborted for ${songId}: payload exceeds 50MB limit.`);
+        return false;
+      }
       const arrayBuffer = await resp.arrayBuffer();
       const buffer = Buffer.from(arrayBuffer);
-      if (buffer.length < 500) return false;
+      if (buffer.length < 500 || buffer.length > 50 * 1024 * 1024) return false;
 
       // Detect real audio magic headers
       let detectedExt = 'wav';
@@ -1354,7 +1437,7 @@ async function startServer() {
   }
 
   // Batch Ingestion endpoint: converts all remote/Google Drive tracks to local database files
-  app.post('/api/vault/ingest-all-remote', async (req, res) => {
+  app.post('/api/vault/ingest-all-remote', requireJitScope('egress-proxy', 'egress.ingest'), async (req, res) => {
     try {
       const projects = loadProjectsVault();
       let totalIngested = 0;
@@ -1389,7 +1472,7 @@ async function startServer() {
   });
 
   // High-speed parallel Google Drive audio ingestion directly to disk vault
-  app.post('/api/vault/drive/batch-ingest', async (req, res) => {
+  app.post('/api/vault/drive/batch-ingest', requireJitScope('egress-proxy', 'egress.drive_ingest'), async (req, res) => {
     try {
       const authHeader = req.headers.authorization;
       const bodyToken = req.body?.token;
@@ -1404,7 +1487,7 @@ async function startServer() {
 
       if (explicitItems.length > 0) {
         explicitItems.forEach(item => {
-          if (item && item.songId && item.driveFileId) {
+          if (item && item.songId && item.driveFileId && /^[a-zA-Z0-9_-]{8,128}$/.test(String(item.driveFileId))) {
             itemsToIngest.push(item);
           }
         });
@@ -1444,14 +1527,19 @@ async function startServer() {
             continue;
           }
 
+          if (!/^[a-zA-Z0-9_-]{8,128}$/.test(String(item.driveFileId))) {
+            continue;
+          }
+
           try {
-            const driveRes = await fetch(`https://www.googleapis.com/drive/v3/files/${item.driveFileId}?alt=media`, {
-              headers: { Authorization: `Bearer ${token}` }
+            const driveRes = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(item.driveFileId)}?alt=media`, {
+              headers: { Authorization: `Bearer ${token}` },
+              signal: AbortSignal.timeout(15_000),
             });
             if (driveRes.ok) {
               const arrayBuf = await driveRes.arrayBuffer();
               const buffer = Buffer.from(arrayBuf);
-              if (buffer.length > 100) {
+              if (buffer.length > 100 && buffer.length <= 50 * 1024 * 1024) {
                 // Determine format
                 let ext = 'wav';
                 if (buffer.slice(0, 3).toString('utf8') === 'ID3' || (buffer[0] === 0xFF && (buffer[1] & 0xE0) === 0xE0)) ext = 'mp3';
@@ -1536,6 +1624,7 @@ async function startServer() {
     }
 
     if (!diskAudio || !fs.existsSync(diskAudio.filePath)) {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
       return res.status(404).json({
         error: `Audio file for track '${songId}' not found in vault. Please attach or upload your audio file or connect Google Drive to sync your music.`,
         songId,
@@ -2048,7 +2137,7 @@ async function startServer() {
   });
 
   // Dedicated endpoint to immediately purge all broken tracks and procedural fallbacks from database vault
-  app.post('/api/vault/purge-broken', (req, res) => {
+  app.post('/api/vault/purge-broken', requireJitScope('vault-destructive', 'vault.purge'), (req, res) => {
     try {
       const { purgeProcedural = false } = req.body || {};
       const projects = loadProjectsVault();
@@ -2112,7 +2201,7 @@ async function startServer() {
   });
 
   // Dedicated endpoint to immediately find and purge all 30-second music clips/blobs and procedural placeholders
-  app.post('/api/vault/purge-30s-blobs', (req, res) => {
+  app.post('/api/vault/purge-30s-blobs', requireJitScope('vault-destructive', 'vault.purge'), (req, res) => {
     try {
       const projects = loadProjectsVault();
       let purgedCount = 0;
@@ -2234,7 +2323,7 @@ async function startServer() {
   app.delete('/api/vault/track/:trackId', handleTrackDeletion);
 
   // Bulk delete tracks from vault & disk atomically
-  app.post('/api/vault/tracks/bulk-delete', (req, res) => {
+  app.post('/api/vault/tracks/bulk-delete', requireJitScope('vault-destructive', 'vault.bulk_delete'), (req, res) => {
     try {
       const { trackIds, projectId } = req.body || {};
       if (!Array.isArray(trackIds) || trackIds.length === 0) {
@@ -2794,15 +2883,23 @@ async function startServer() {
   }): Promise<{ synced: boolean; endpoint?: string }> {
     if (!omegaAppUrl || payload.grossUsd <= 0) return { synced: false };
     try {
+      const recordsTarget = `${omegaAppUrl}/api/fleet/rlm-pro-studio/records`;
+      const recordsCheck = await validateSafeOutboundUrl(recordsTarget, 'omega-hub');
+      if (!recordsCheck.ok) {
+        console.warn('[Omega Brain Relay Egress Blocked]:', recordsCheck.reason);
+        return { synced: false };
+      }
+
       const issuedAt = new Date().toISOString();
       const sha256 = crypto
         .createHash('sha256')
         .update(`${RLM_FLEET_META.code}|${RLM_FLEET_META.appId}|${payload.sessionId}|${payload.planCode}|${payload.grossUsd}|${issuedAt}`)
         .digest('hex');
 
-      const recordRes = await fetch(`${omegaAppUrl}/api/fleet/rlm-pro-studio/records`, {
+      const recordRes = await fetch(recordsCheck.url.toString(), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: AbortSignal.timeout(10_000),
         body: JSON.stringify({
           title: `Omega Gateway Checkout (${payload.planCode})`,
           summary: `RLM Pro Studio settlement via ${payload.railId} for ${payload.userEmail}`,
@@ -2821,12 +2918,18 @@ async function startServer() {
         }),
       });
       if (recordRes.ok) {
-        return { synced: true, endpoint: `${omegaAppUrl}/api/fleet/rlm-pro-studio/records` };
+        return { synced: true, endpoint: recordsCheck.url.toString() };
       }
 
-      const brainRes = await fetch(`${omegaAppUrl}/api/brain/distribute`, {
+      const distributeTarget = `${omegaAppUrl}/api/brain/distribute`;
+      const distributeCheck = await validateSafeOutboundUrl(distributeTarget, 'omega-hub');
+      if (!distributeCheck.ok) {
+        return { synced: false };
+      }
+      const brainRes = await fetch(distributeCheck.url.toString(), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: AbortSignal.timeout(10_000),
         body: JSON.stringify({
           sourceApp: RLM_FLEET_META.appId,
           action: `Omega Gateway Checkout (${payload.planCode} / ${payload.railId})`,
@@ -2834,7 +2937,7 @@ async function startServer() {
           grossUsd: payload.grossUsd,
         }),
       });
-      return { synced: brainRes.ok, endpoint: `${omegaAppUrl}/api/brain/distribute` };
+      return { synced: brainRes.ok, endpoint: distributeCheck.url.toString() };
     } catch {
       return { synced: false };
     }
@@ -2873,14 +2976,18 @@ async function startServer() {
     };
 
     try {
-      const upstream = await fetch(`${omegaAppUrl}/api/fleet/rlm-pro-studio/records`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(outbound),
-      });
-      if (upstream.ok) {
-        const data = await upstream.json();
-        return res.status(201).json(data);
+      const egressCheck = await validateSafeOutboundUrl(`${omegaAppUrl}/api/fleet/rlm-pro-studio/records`, 'omega-hub');
+      if (egressCheck.ok) {
+        const upstream = await fetch(egressCheck.url.toString(), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: AbortSignal.timeout(10_000),
+          body: JSON.stringify(outbound),
+        });
+        if (upstream.ok) {
+          const data = await upstream.json();
+          return res.status(201).json(data);
+        }
       }
     } catch (err: any) {
       console.warn('[Omega Fleet Relay] Upstream notice:', err?.message || err);
@@ -2916,7 +3023,7 @@ async function startServer() {
     } = req.body ?? {};
 
     const omegaAppUrl = getConfiguredOmegaUrl();
-    const signingSecret = (process.env.OMEGA_GATEWAY_SECRET || 'MY_SHARED_OMEGA_GATEWAY_SECRET').trim();
+    const { secret: signingSecret } = resolveOmegaGatewaySigningSecret();
 
     const PLAN_MAP: Record<string, { amount: number; name: string; planCode: string; credits?: number }> = {
       free: { amount: 0, name: 'Free Tier', planCode: 'omega_rlm_free_tier' },
@@ -3036,7 +3143,7 @@ async function startServer() {
   app.post('/api/omega/webhook', express.raw({ type: 'application/json' }), async (req: Request, res: Response) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
     const sigHeader = (req.headers['x-omega-signature'] as string | undefined)?.trim();
-    const configuredSecret = (process.env.OMEGA_GATEWAY_SECRET || '').trim();
+    const { secret: resolvedGatewaySecret, isConfiguredEnv } = resolveOmegaGatewaySigningSecret();
     const omegaAppUrl = getConfiguredOmegaUrl();
 
     let event: any;
@@ -3051,26 +3158,24 @@ async function startServer() {
               ? req.body.toString('utf8')
               : JSON.stringify(req.body ?? {});
 
-      if (configuredSecret && configuredSecret !== 'MY_SHARED_OMEGA_GATEWAY_SECRET') {
-        if (!sigHeader) {
-          return res.status(401).json({ ok: false, error: 'Missing X-Omega-Signature header' });
-        }
-        const expectedHex = crypto.createHmac('sha256', configuredSecret).update(bodyStr).digest('hex');
-        const providedHex = sigHeader.startsWith('sha256=') ? sigHeader.slice(7) : sigHeader;
-        const expectedBuf = Buffer.from(expectedHex, 'utf8');
-        const providedBuf = Buffer.from(providedHex, 'utf8');
-        if (expectedBuf.length !== providedBuf.length || !crypto.timingSafeEqual(expectedBuf, providedBuf)) {
-          return res.status(400).json({ ok: false, error: 'Invalid X-Omega-Signature HMAC' });
-        }
-      } else if (sigHeader) {
-        const fallbackSecret = configuredSecret || 'MY_SHARED_OMEGA_GATEWAY_SECRET';
-        const expectedHex = crypto.createHmac('sha256', fallbackSecret).update(bodyStr).digest('hex');
-        const providedHex = sigHeader.startsWith('sha256=') ? sigHeader.slice(7) : sigHeader;
-        const expectedBuf = Buffer.from(expectedHex, 'utf8');
-        const providedBuf = Buffer.from(providedHex, 'utf8');
-        if (expectedBuf.length !== providedBuf.length || !crypto.timingSafeEqual(expectedBuf, providedBuf)) {
-          return res.status(400).json({ ok: false, error: 'Invalid X-Omega-Signature HMAC' });
-        }
+      if (!sigHeader) {
+        return res.status(401).json({
+          ok: false,
+          code: 'OMEGA_WEBHOOK_SIGNATURE_REQUIRED',
+          error: 'Missing X-Omega-Signature header',
+        });
+      }
+
+      const expectedHex = crypto.createHmac('sha256', resolvedGatewaySecret).update(bodyStr).digest('hex');
+      const providedHex = sigHeader.startsWith('sha256=') ? sigHeader.slice(7) : sigHeader;
+      const expectedBuf = Buffer.from(expectedHex, 'utf8');
+      const providedBuf = Buffer.from(providedHex, 'utf8');
+      if (expectedBuf.length !== providedBuf.length || !crypto.timingSafeEqual(expectedBuf, providedBuf)) {
+        return res.status(400).json({
+          ok: false,
+          code: isConfiguredEnv ? 'INVALID_OMEGA_SIGNATURE' : 'EPHEMERAL_RUNTIME_SIGNATURE_MISMATCH',
+          error: 'Invalid X-Omega-Signature HMAC',
+        });
       }
 
       event = typeof req.body === 'object' && !Buffer.isBuffer(req.body) ? req.body : JSON.parse(bodyStr);
@@ -3139,10 +3244,15 @@ async function startServer() {
     res.setHeader('Access-Control-Allow-Origin', '*');
     const omegaAppUrl = getConfiguredOmegaUrl();
     try {
-      const upstream = await fetch(`${omegaAppUrl}/api/v1/contributors`);
-      if (upstream.ok) {
-        const data = await upstream.json();
-        return res.json(data);
+      const egressCheck = await validateSafeOutboundUrl(`${omegaAppUrl}/api/v1/contributors`, 'omega-hub');
+      if (egressCheck.ok) {
+        const upstream = await fetch(egressCheck.url.toString(), {
+          signal: AbortSignal.timeout(10_000),
+        });
+        if (upstream.ok) {
+          const data = await upstream.json();
+          return res.json(data);
+        }
       }
     } catch {
       // Fall back to local cache
@@ -3178,14 +3288,18 @@ async function startServer() {
 
     const omegaAppUrl = getConfiguredOmegaUrl();
     try {
-      const upstream = await fetch(`${omegaAppUrl}/api/v1/register-contributor`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ displayName, role, corridor, sovereignRail }),
-      });
-      if (upstream.ok) {
-        const data = await upstream.json();
-        return res.status(201).json(data);
+      const egressCheck = await validateSafeOutboundUrl(`${omegaAppUrl}/api/v1/register-contributor`, 'omega-hub');
+      if (egressCheck.ok) {
+        const upstream = await fetch(egressCheck.url.toString(), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: AbortSignal.timeout(10_000),
+          body: JSON.stringify({ displayName, role, corridor, sovereignRail }),
+        });
+        if (upstream.ok) {
+          const data = await upstream.json();
+          return res.status(201).json(data);
+        }
       }
     } catch (err: any) {
       console.warn('[Omega Contributor Relay] Upstream notice:', err?.message || err);
@@ -3223,18 +3337,25 @@ async function startServer() {
 
     const omegaAppUrl = getConfiguredOmegaUrl();
     try {
-      const upstream = await fetch(`${omegaAppUrl}/api/omega/contributors/${encodeURIComponent(contributorId)}/reset`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ...(req.body ?? {}),
-          appId: RLM_FLEET_META.appId,
-          appCode: RLM_FLEET_META.code,
-        }),
-      });
-      if (upstream.ok) {
-        const data = await upstream.json();
-        return res.json(data);
+      const egressCheck = await validateSafeOutboundUrl(
+        `${omegaAppUrl}/api/omega/contributors/${encodeURIComponent(contributorId)}/reset`,
+        'omega-hub'
+      );
+      if (egressCheck.ok) {
+        const upstream = await fetch(egressCheck.url.toString(), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: AbortSignal.timeout(10_000),
+          body: JSON.stringify({
+            ...(req.body ?? {}),
+            appId: RLM_FLEET_META.appId,
+            appCode: RLM_FLEET_META.code,
+          }),
+        });
+        if (upstream.ok) {
+          const data = await upstream.json();
+          return res.json(data);
+        }
       }
     } catch (err: any) {
       console.warn('[Omega Contributor Reset] Upstream notice:', err?.message || err);
@@ -3251,16 +3372,26 @@ async function startServer() {
     });
   });
 
-  // Server-side AzuraCast station status proxy (eliminates client-side API key input & CORS issues)
+  // Server-side AzuraCast station status proxy (Step 5: Strict HTTPS + Domain Allowlist + SSRF Egress Firewall)
   app.get('/api/azuracast/nowplaying', async (req: Request, res: Response) => {
     const rawHost = typeof req.query.host === 'string' ? req.query.host.trim() : 'https://demo.azuracast.com';
     const shortcode = typeof req.query.station === 'string' ? req.query.station.trim() : 'azuracast';
+    if (!/^[a-zA-Z0-9_-]{1,64}$/.test(shortcode)) {
+      return res.status(400).json({ ok: false, code: 'INVALID_STATION_SHORTCODE', error: 'Invalid station shortcode.' });
+    }
     const cleanHost = rawHost.replace(/\/+$/, '');
+    const targetUrl = `${cleanHost}/api/nowplaying/${encodeURIComponent(shortcode)}`;
+    const safeEgress = await validateSafeOutboundUrl(targetUrl, 'azuracast');
+    if (!safeEgress.ok) {
+      return res.status(403).json({ ok: false, code: 'EGRESS_POLICY_BLOCKED', error: safeEgress.reason });
+    }
+
     const serverKey = (process.env.AZURACAST_API_KEY || '').trim();
 
     try {
-      const upstream = await fetch(`${cleanHost}/api/nowplaying/${encodeURIComponent(shortcode)}`, {
+      const upstream = await fetch(safeEgress.url.toString(), {
         headers: serverKey ? { 'X-API-Key': serverKey } : {},
+        signal: AbortSignal.timeout(10_000),
       });
       if (!upstream.ok) {
         return res.status(upstream.status).json({ ok: false, error: `AzuraCast returned HTTP ${upstream.status}` });
@@ -3972,7 +4103,7 @@ Execute the user's requested additions/edits/deletions while KEEPING what is alr
       return `${String(mins).padStart(2, '0')}:${remSecs.padStart(5, '0')}`;
     }
 
-    const apiKey = process.env.GEMINI_API_KEY || (req.headers['x-gemini-key'] as string) || '';
+    const apiKey = resolveServerOnlyGeminiKey();
 
     // If no API key or no audio payload, return procedural lyrics
     if (!apiKey || !apiKey.trim() || !audioDataBuffer || audioDataBuffer.length < 1000) {
@@ -4156,10 +4287,9 @@ MANDATORY RULES:
         customInstructions,
         genreHint,
         existingBands,
-        apiKey: clientApiKey
       } = req.body;
 
-      const apiKey = clientApiKey || (req.headers['x-goog-api-key'] as string) || process.env.GEMINI_API_KEY;
+      const apiKey = resolveServerOnlyGeminiKey();
 
       if (!apiKey || typeof apiKey !== 'string' || apiKey.trim() === '') {
         return res.status(401).json({
@@ -4267,14 +4397,7 @@ Analyze this request, reason the custom musical genre, and determine the band pr
         songId,
       } = req.body || {};
 
-      const apiKey = (
-        (typeof req.headers['x-goog-api-key'] === 'string' ? req.headers['x-goog-api-key'] : '') ||
-        (typeof req.headers.authorization === 'string' && req.headers.authorization.startsWith('Bearer ') ? req.headers.authorization.slice(7) : '') ||
-        (typeof req.body?.apiKey === 'string' ? req.body.apiKey : '') ||
-        process.env.GEMINI_API_KEY ||
-        process.env.API_KEY ||
-        ''
-      ).trim();
+      const apiKey = resolveServerOnlyGeminiKey();
 
       const displayTitle = (title || 'Studio Track').trim();
       const userArtInstruction = (customArtPrompt || prompt || '').trim();
@@ -4399,14 +4522,7 @@ Analyze this request, reason the custom musical genre, and determine the band pr
       } = req.body || {};
 
       const cleanId = String(songId || Math.random().toString(36).substring(2, 8)).replace(/\.[a-zA-Z0-9]+$/, '');
-      const apiKey = (
-        (typeof req.headers['x-goog-api-key'] === 'string' ? req.headers['x-goog-api-key'] : '') ||
-        (typeof req.headers.authorization === 'string' && req.headers.authorization.startsWith('Bearer ') ? req.headers.authorization.slice(7) : '') ||
-        (typeof req.body?.apiKey === 'string' ? req.body.apiKey : '') ||
-        process.env.GEMINI_API_KEY ||
-        process.env.API_KEY ||
-        ''
-      ).trim();
+      const apiKey = resolveServerOnlyGeminiKey();
 
       const tempo = typeof bpm === 'number' && bpm >= 60 && bpm <= 220 ? bpm : 120;
       const effectiveGenre = genre || 'Electronic';

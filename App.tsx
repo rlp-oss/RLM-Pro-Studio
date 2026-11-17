@@ -45,6 +45,7 @@ import {
   RLM_FLEET_META,
   HUMAN_SDK_VERSION
 } from './src/lib/humanSdk';
+import { fetchWithJitToken } from './src/lib/securityClient';
 import { 
   getFreeTierRenewalInfo, 
   recordFreeTierQuotaExhausted, 
@@ -587,30 +588,43 @@ const handleFirestoreError = (error: unknown, operationType: OperationType, path
 const AudioErrorRecoveryListener: React.FC = () => {
   React.useEffect(() => {
     const container = document.getElementById('audio-container');
-    if (!container) return;
     const handleAudioError = (e: Event) => {
       const audioEl = e.target as HTMLAudioElement;
       if (!audioEl || audioEl.tagName !== 'AUDIO') return;
       const trackId = audioEl.id ? audioEl.id.replace('audio-', '') : '';
       if (!trackId) return;
-      const currentSrc = audioEl.src;
+      const currentSrc = audioEl.src || '';
       const vaultUrl = `/api/vault/audio/${trackId}`;
-      console.warn(`[#audio-container Error Listener] Playback error on track ${trackId} with src: ${currentSrc}. Toggling source for recovery...`);
-      if (currentSrc.includes('blob:') || !currentSrc.includes(vaultUrl)) {
+      if (currentSrc.includes('blob:') || (currentSrc && !currentSrc.includes(vaultUrl))) {
+        console.warn(`[#audio-container Error Listener] Playback error on track ${trackId} with src: ${currentSrc}. Switching to vault stream...`);
         audioEl.src = vaultUrl;
         audioBlobUrlCacheMap.set(`track-${trackId}`, vaultUrl);
         audioBlobUrlCacheMap.set(trackId, vaultUrl);
-      } else {
-        audioEl.src = currentSrc;
+        try {
+          audioEl.load();
+        } catch {}
       }
-      try {
-        audioEl.load();
-        audioEl.play().catch(() => {});
-      } catch {}
     };
-    container.addEventListener('error', handleAudioError, true);
+    const handleVaultAudioUpdated = () => {
+      document.querySelectorAll('audio').forEach((audioEl) => {
+        if (audioEl.error && audioEl.src && audioEl.src.includes('/api/vault/audio/')) {
+          try {
+            const cleanBase = audioEl.src.split('?')[0];
+            audioEl.src = cleanBase;
+            audioEl.load();
+          } catch {}
+        }
+      });
+    };
+    if (container) {
+      container.addEventListener('error', handleAudioError, true);
+    }
+    window.addEventListener('rlm_vault_audio_updated', handleVaultAudioUpdated);
     return () => {
-      container.removeEventListener('error', handleAudioError, true);
+      if (container) {
+        container.removeEventListener('error', handleAudioError, true);
+      }
+      window.removeEventListener('rlm_vault_audio_updated', handleVaultAudioUpdated);
     };
   }, []);
   return null;
@@ -1769,17 +1783,28 @@ const App: React.FC = () => {
       if (currentUser) {
         // Reset any temporary quota block on explicit user sign-in/mount
         clearQuotaFlag();
-        enableFirestoreNetwork();
 
         try {
           const userDocRef = doc(db, 'users', currentUser.uid);
           let userDocSnap;
           try {
             userDocSnap = await getDoc(userDocRef);
-          } catch (err) {
-            handleFirestoreError(err, OperationType.GET, `users/${currentUser.uid}`);
-            setHasLoadedFromFirestore(true); // Allow local storage fallback if fetch fails
-            return;
+          } catch (err: any) {
+            const errMsg = err?.message || String(err);
+            if (errMsg.includes('Target ID already exists')) {
+              await new Promise(resolve => setTimeout(resolve, 150));
+              try {
+                userDocSnap = await getDoc(userDocRef);
+              } catch (retryErr) {
+                handleFirestoreError(retryErr, OperationType.GET, `users/${currentUser.uid}`);
+                setHasLoadedFromFirestore(true);
+                return;
+              }
+            } else {
+              handleFirestoreError(err, OperationType.GET, `users/${currentUser.uid}`);
+              setHasLoadedFromFirestore(true); // Allow local storage fallback if fetch fails
+              return;
+            }
           }
 
           // Fetch local stored projects from IndexedDB and localStorage, and combine with in-memory state
@@ -2701,7 +2726,7 @@ const App: React.FC = () => {
       let serverPurged = 0;
       let serverPurgedIds: string[] = [];
       try {
-        const res = await fetch('/api/vault/purge-broken', {
+        const res = await fetchWithJitToken('/api/vault/purge-broken', 'vault-destructive', 'vault.purge', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ purgeProcedural: false })
@@ -2817,7 +2842,7 @@ const App: React.FC = () => {
     });
 
     try {
-      await fetch('/api/vault/tracks/bulk-delete', {
+      await fetchWithJitToken('/api/vault/tracks/bulk-delete', 'vault-destructive', 'vault.bulk_delete', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ trackIds })
@@ -2835,7 +2860,7 @@ const App: React.FC = () => {
     try {
       let serverPurged = 0;
       try {
-        const res = await fetch('/api/vault/purge-30s-blobs', {
+        const res = await fetchWithJitToken('/api/vault/purge-30s-blobs', 'vault-destructive', 'vault.purge', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' }
         });
@@ -2999,7 +3024,7 @@ const App: React.FC = () => {
 
     // Call server to permanently delete project and all associated media from disk
     try {
-      await fetch(`/api/vault/project/${projectId}`, { method: 'DELETE' });
+      await fetchWithJitToken(`/api/vault/project/${projectId}`, 'vault-destructive', 'vault.delete_project', { method: 'DELETE' });
     } catch (e) {
       console.warn("Server vault project deletion error:", e);
     }
@@ -3887,7 +3912,7 @@ const App: React.FC = () => {
         console.warn(`[Audio Self-Healing] Google Drive fetch attempt for '${trackId}' notice:`, driveErr);
       }
 
-      // Self-healing attempt 2: check if track has base64 in IndexedDB or memory to instantly revive and re-sync
+      // Self-healing attempt 2: check IndexedDB, memory, or Firestore audio_tracks chunks to revive stream
       try {
         let base64Candidate = matchedTrack?.audioBase64;
         if (!base64Candidate || base64Candidate === '[omitted]') {
@@ -3898,8 +3923,15 @@ const App: React.FC = () => {
           }
         }
 
+        if ((!base64Candidate || base64Candidate === '[omitted]') && auth.currentUser?.uid && !checkIsQuotaExceeded()) {
+          const firestoreBase64 = await loadTrackAudioFromFirestore(auth.currentUser.uid, trackId);
+          if (firestoreBase64 && firestoreBase64.length > 50) {
+            base64Candidate = firestoreBase64;
+          }
+        }
+
         if (base64Candidate && base64Candidate !== '[omitted]' && base64Candidate.length > 50) {
-          console.log(`[Audio Self-Healing] Found local base64 audio for track '${trackId}', regenerating blob and reviving stream...`);
+          console.log(`[Audio Self-Healing] Found backup audio for track '${trackId}', regenerating blob and reviving stream...`);
           const diag = inspectAndPrepareAudioPayload(null, base64Candidate, trackId);
           if (diag.playableUrl && diag.playableUrl !== targetAudio.src) {
             targetAudio.src = diag.playableUrl;

@@ -1,35 +1,106 @@
 {
-  "collections": {
-    "users": {
-      "fields": {
-        "email": "string",
-        "displayName": "string",
-        "photoURL": "string",
-        "createdAt": "timestamp"
-      },
-      "subcollections": {
-        "projects": {
-          "fields": {
-            "name": "string",
-            "createdAt": "string",
-            "costCap": "number",
-            "results": "array"
-          }
-        },
-        "rvc_presets": {
-          "fields": {
-            "name": "string",
-            "pitchShift": "number",
-            "indexRate": "number",
-            "filterRadius": "number",
-            "protectVoiceless": "number",
-            "modelUrl": "string",
-            "indexUrl": "string",
-            "apiMode": "string",
-            "createdAt": "timestamp"
-          }
-        }
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private authenticated producer profile, active projects snapshot, voice models, and credit counters.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "maxLength": 254 },
+        "displayName": { "type": "string", "maxLength": 160 },
+        "photoURL": { "type": "string", "maxLength": 1024 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "activeProjectId": { "type": "string", "maxLength": 128 },
+        "costCap": { "type": "number" },
+        "credits": { "type": "number" },
+        "song_credits": { "type": "number" },
+        "subscription_tier": { "type": "string", "enum": ["free", "creator", "pro", "producer"] },
+        "current_subscription_status": { "type": "string", "enum": ["active", "past_due", "trialing", "canceled"] },
+        "lastCreditResetMonth": { "type": "string", "maxLength": 32 },
+        "projects": { "type": "array" },
+        "customVoices": { "type": "array" },
+        "deletedEntityIds": { "type": "array" }
       }
+    },
+    "RvcPreset": {
+      "title": "RvcPreset",
+      "description": "User-saved custom RVC neural vocal model preset configuration.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "pitchShift": { "type": "number" },
+        "indexRate": { "type": "number" },
+        "filterRadius": { "type": "number" },
+        "protectVoiceless": { "type": "number" },
+        "modelUrl": { "type": "string", "maxLength": 1024 },
+        "indexUrl": { "type": "string", "maxLength": 1024 },
+        "apiMode": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "pitchShift", "indexRate", "filterRadius", "protectVoiceless", "apiMode", "createdAt"]
+    },
+    "AudioTrackChunk": {
+      "title": "AudioTrackChunk",
+      "description": "Owner-isolated chunked audio blob metadata or base64 payload slice.",
+      "type": "object",
+      "properties": {
+        "trackId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "totalChunks": { "type": "number" },
+        "chunkIndex": { "type": "number" },
+        "data": { "type": "string", "maxLength": 850000 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["trackId"]
+    },
+    "RadioStationConfig": {
+      "title": "RadioStationConfig",
+      "description": "Per-user radio station folders, rotation song IDs, and station branding.",
+      "type": "object",
+      "properties": {
+        "folders": { "type": "array" },
+        "stationName": { "type": "string", "maxLength": 160 },
+        "rotationSongIds": { "type": "array" },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      }
+    },
+    "ContributorTester": {
+      "title": "ContributorTester",
+      "description": "Owner-scoped contributor & beta tester registration record.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "email": { "type": "string", "minLength": 3, "maxLength": 254 },
+        "role": { "type": "string", "enum": ["$FOOD", "$MED", "$CREW", "Developer"] },
+        "corridor": { "type": "string", "maxLength": 120 },
+        "app_access_list": { "type": "array" },
+        "current_subscription_status": { "type": "string", "enum": ["active", "past_due", "trialing", "canceled"] },
+        "subscription_tier": { "type": "string", "enum": ["free", "creator", "pro", "producer"] },
+        "createdAt": { "type": "string", "minLength": 1, "maxLength": 64 }
+      },
+      "required": ["ownerUid", "name", "email", "app_access_list", "current_subscription_status", "subscription_tier", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user workspace document; strictly readable/writable by owning user or verified admin."
+    },
+    "/users/{userId}/rvc_presets/{presetId}": {
+      "schema": { "$ref": "#/entities/RvcPreset" },
+      "description": "Private per-user RVC vocal model presets."
+    },
+    "/users/{userId}/audio_tracks/{trackDocId}": {
+      "schema": { "$ref": "#/entities/AudioTrackChunk" },
+      "description": "Private chunked audio track storage owned by the user."
+    },
+    "/users/{userId}/radio_station/{stationDocId}": {
+      "schema": { "$ref": "#/entities/RadioStationConfig" },
+      "description": "Private per-user Radio Station Studio playlists and folder state."
+    },
+    "/testers/{testerId}": {
+      "schema": { "$ref": "#/entities/ContributorTester" },
+      "description": "Owner-isolated contributor/tester registrations (PII protected; list/read/write locked to ownerUid or verified admin)."
     }
   }
 }

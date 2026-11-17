@@ -15,6 +15,7 @@ import { generateCoverArt } from '../services/genaiService';
 import { addKaraokeBackslashes } from '../utils/lyricsUtils';
 import { ChordsAndSheetMusicView } from './ChordsAndSheetMusicView';
 import { exportSongsAsOrganizedZip, resolveFullStudioWavBlob } from '../services/exportService';
+import { fetchWithJitToken } from '../lib/securityClient';
 
 interface StandaloneAlbumPlayerProps {
   projects: Project[];
@@ -296,7 +297,7 @@ export const StandaloneAlbumPlayer: React.FC<StandaloneAlbumPlayerProps> = ({
         const result = await onPurgeBrokenTracks();
         purged = (result && typeof result === 'object' && 'purgedCount' in result) ? ((result as any).purgedCount || 0) : 0;
       } else {
-        const res = await fetch('/api/vault/purge-broken', {
+        const res = await fetchWithJitToken('/api/vault/purge-broken', 'vault-destructive', 'vault.purge', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ purgeProcedural: false })
@@ -639,7 +640,7 @@ export const StandaloneAlbumPlayer: React.FC<StandaloneAlbumPlayerProps> = ({
     setIsIngestingRemote(true);
     setIngestNotice('Scanning library and ensuring all files are cached in native database vault...');
     try {
-      const resp = await fetch('/api/vault/ingest-all-remote', { method: 'POST' });
+      const resp = await fetchWithJitToken('/api/vault/ingest-all-remote', 'egress-proxy', 'egress.ingest', { method: 'POST' });
       const data = await resp.json();
       if (resp.ok && data.success) {
         setIngestNotice(`✓ Complete: All library tracks verified & stored in native database. Zero songs lost.`);

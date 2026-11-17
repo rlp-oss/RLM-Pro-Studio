@@ -1,6 +1,6 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, User } from 'firebase/auth';
-import { initializeFirestore, getFirestore, disableNetwork, enableNetwork, setLogLevel } from 'firebase/firestore';
+import { initializeFirestore, getFirestore, disableNetwork, enableNetwork, setLogLevel, doc, getDocFromServer } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 // Silence verbose internal Firebase SDK console logs
@@ -121,18 +121,26 @@ try {
   }
 }
 
+let isNetworkDisabled = false;
+let networkTransitionPromise: Promise<void> | null = null;
+
 export const disableFirestoreNetwork = () => {
+  if (isNetworkDisabled) return;
+  isNetworkDisabled = true;
   try {
     if (firestoreDb) {
-      disableNetwork(firestoreDb).catch(() => {});
+      networkTransitionPromise = disableNetwork(firestoreDb).catch(() => {});
     }
   } catch {}
 };
 
 export const enableFirestoreNetwork = () => {
+  if (!isNetworkDisabled) return;
+  isNetworkDisabled = false;
   try {
     if (firestoreDb) {
-      enableNetwork(firestoreDb).catch(() => {});
+      const prev = networkTransitionPromise || Promise.resolve();
+      networkTransitionPromise = prev.then(() => enableNetwork(firestoreDb)).catch(() => {});
     }
   } catch {}
 };
@@ -144,6 +152,22 @@ if (checkIsQuotaExceeded()) {
 
 export const db = firestoreDb;
 export const configuredFirestoreDatabaseId = firestoreDatabaseId;
+
+let connectionChecked = false;
+export async function testConnection(): Promise<void> {
+  if (connectionChecked || checkIsQuotaExceeded()) return;
+  connectionChecked = true;
+  try {
+    await getDocFromServer(doc(firestoreDb, 'test', 'connection'));
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('the client is offline')) {
+      console.error('Please check your Firebase configuration.');
+    }
+  }
+}
+if (typeof window !== 'undefined') {
+  setTimeout(() => { void testConnection(); }, 250);
+}
 
 let activeAuthPromise: Promise<any> | null = null;
 
